@@ -1,0 +1,26 @@
+[package]
+name = "swayrtc-capture"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Portable Sway/Wayland capture + H.264 encode pipeline with VA-API capability planning (split out of swayrtc)"
+repository = "https://github.com/souta-lab/swayrtc-capture"
+
+[lib]
+name = "swayrtc_capture"
+path = "src/lib.rs"
+
+[[bin]]
+name = "swayrtc-capture"
+path = "src/main.rs"
+
+[[bin]]
+name = "swayrtc-probe"
+path = "src/bin/swayrtc-probe.rs"
+
+[dependencies]
+libc = "0.2"
+serde_json = { version = "1", features = ["preserve_order"] }
+anyhow = "1"
+wayland-client = "0.31.15"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }

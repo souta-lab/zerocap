@@ -1,7 +1,7 @@
 //! GPU VA-API capability probe + capture planner (DESIGN.md §2).
 //!
-//! Shared by swayrtc-probe (the doctor surface) and swayrtc-capture
-//! (SWAYRTC_ENCODER=auto). The probe talks to libva directly
+//! Shared by zerocap-probe (the doctor surface) and zerocap
+//! (ZEROCAP_ENCODER=auto). The probe talks to libva directly
 //! (vaGetDisplayDRM + vaQueryConfigProfiles/Entrypoints); it never parses
 //! vainfo output. It changes nothing: no device state, no config files,
 //! no services.
@@ -383,13 +383,13 @@ unsafe fn probe_va_inner(fd: c_int) -> Result<VaCaps, String> {
 
 pub fn pick_capture_device(devs: &[Device]) -> (usize, String) {
     // 1. Explicit override.
-    if let Ok(want) = std::env::var("SWAYRTC_CAPTURE_DEVICE") {
+    if let Ok(want) = std::env::var("ZEROCAP_CAPTURE_DEVICE") {
         if let Some((i, _)) = devs
             .iter()
             .enumerate()
             .find(|(_, d)| d.name == want || d.node.to_string_lossy() == want)
         {
-            return (i, format!("SWAYRTC_CAPTURE_DEVICE={want} (operator override)"));
+            return (i, format!("ZEROCAP_CAPTURE_DEVICE={want} (operator override)"));
         }
     }
     // 2. Device driving a connected connector.
@@ -644,12 +644,12 @@ fn fallback_chain(devs: &[Device]) -> Vec<Strategy> {
 }
 
 // ---------------------------------------------------------------------------
-// Doctor report (human-readable; the phase 1 swayrtc-probe output)
+// Doctor report (human-readable; the phase 1 zerocap-probe output)
 // ---------------------------------------------------------------------------
 
 pub fn doctor_report(devs: &[Device], verbose: bool) -> String {
     let mut out = String::new();
-    out.push_str("swayrtc-probe — GPU / VA-API capability scan\n\n");
+    out.push_str("zerocap-probe — GPU / VA-API capability scan\n\n");
     if devs.is_empty() {
         out.push_str("no render nodes found under /sys/class/drm\n");
         return out;

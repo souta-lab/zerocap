@@ -1,4 +1,4 @@
-// SwayRTC zero-copy encoder.
+// zerocap zero-copy encoder.
 //
 // Receives ARGB dma-buf file descriptors from the capture process over a unix
 // socket (SCM_RIGHTS), converts them to NV12 with the AMD VPP (the compositor
@@ -254,16 +254,16 @@ static int recv_fd(int sock, int *w, int *h, unsigned *stride, unsigned *modifie
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     int sock = 0; // capture process hands fds over stdin
-    int qp = getenv("SWAYRTC_QP") ? atoi(getenv("SWAYRTC_QP")) : 24;
-    int gop = getenv("SWAYRTC_GOP") ? atoi(getenv("SWAYRTC_GOP")) : 60;
-    int kbps = getenv("SWAYRTC_BITRATE_KBPS") ? atoi(getenv("SWAYRTC_BITRATE_KBPS")) : 6000;
+    int qp = getenv("ZEROCAP_QP") ? atoi(getenv("ZEROCAP_QP")) : 24;
+    int gop = getenv("ZEROCAP_GOP") ? atoi(getenv("ZEROCAP_GOP")) : 60;
+    int kbps = getenv("ZEROCAP_BITRATE_KBPS") ? atoi(getenv("ZEROCAP_BITRATE_KBPS")) : 6000;
 
     // Device roles are parameters since the generalization work
     // (DESIGN.md section 2): the capture/convert device is the one whose
     // VPP converts (the compositor renders there), the encode device owns
     // the H.264 encoder. Defaults are the reference machine's pair.
-    const char *cap_node = getenv("SWAYRTC_ZEROCOPY_CAPTURE_DEVICE");
-    const char *enc_node = getenv("SWAYRTC_ZEROCOPY_ENCODE_DEVICE");
+    const char *cap_node = getenv("ZEROCAP_ZEROCOPY_CAPTURE_DEVICE");
+    const char *enc_node = getenv("ZEROCAP_ZEROCOPY_ENCODE_DEVICE");
     amd_dpy = open_va(cap_node ? cap_node : "/dev/dri/renderD129", &amd_fd);
     intel_dpy = open_va(enc_node ? enc_node : "/dev/dri/renderD128", &intel_fd);
     if (!amd_dpy || !intel_dpy) die("cannot open both VA displays");

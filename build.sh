@@ -5,6 +5,6 @@ cd "$(dirname "$0")"
 cargo build --release
 ./gpu/build.sh
 echo "binaries:"
-echo "  target/release/swayrtc-capture"
-echo "  target/release/swayrtc-probe"
+echo "  target/release/zerocap"
+echo "  target/release/zerocap-probe"
 echo "  gpu/zerocopy-capture"

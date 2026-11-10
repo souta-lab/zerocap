@@ -1,22 +1,22 @@
 [package]
-name = "swayrtc-capture"
+name = "zerocap"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Portable Sway/Wayland capture + H.264 encode pipeline with VA-API capability planning (split out of swayrtc)"
-repository = "https://github.com/souta-lab/swayrtc-capture"
+description = "Capture for wlroots compositors: wlr-screencopy to H.264 with VA-API capability planning and a cross-GPU zero-copy pipeline"
+repository = "https://github.com/souta-lab/zerocap"
 
 [lib]
-name = "swayrtc_capture"
+name = "zerocap"
 path = "src/lib.rs"
 
 [[bin]]
-name = "swayrtc-capture"
+name = "zerocap"
 path = "src/main.rs"
 
 [[bin]]
-name = "swayrtc-probe"
-path = "src/bin/swayrtc-probe.rs"
+name = "zerocap-probe"
+path = "src/bin/zerocap-probe.rs"
 
 [dependencies]
 libc = "0.2"

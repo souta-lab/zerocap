@@ -1,6 +1,6 @@
-//! swayrtc-capture — portable Sway/Wayland capture + H.264 encode.
+//! zerocap — portable wlroots capture + H.264 encode.
 //!
-//! Split out of the swayrtc project (see README.md). This process owns
+//! A capture tool for wlroots compositors (see README.md). This process owns
 //! the Wayland connection (wlr-screencopy, implemented directly — no
 //! wf-recorder), converts XRGB -> NV12 on the CPU, and spawns FFmpeg
 //! with its stdout inherited, so the H.264 Annex-B stream lands
@@ -13,17 +13,17 @@
 //! CPU strategies run in this process.
 //!
 //! CLI:
-//!   swayrtc-capture [--output NAME] [--fps N]
+//!   zerocap [--output NAME] [--fps N]
 //!                   [--encoder auto|x264|vaapi|zerocopy] [--probe]
 //!
-//! Environment (the interface the swayrtc server drives it with):
-//!   SWAYRTC_OUTPUT / SWAYRTC_FPS / SWAYRTC_ENCODER
-//!   SWAYRTC_VA_DEVICE  explicit VA-API render node for vaapi
-//!   SWAYRTC_QP / SWAYRTC_RC / SWAYRTC_GOP / SWAYRTC_BITRATE_KBPS /
-//!   SWAYRTC_VBV_KB     encoder tuning, passed through to FFmpeg
-//!   SWAYRTC_CAPTURE_DEVICE  force the capture-source render node
-//!   SWAYRTC_ZEROCOPY_BIN    path to the zerocopy-capture C binary
-//!   SWAYRTC_ZEROCOPY_CAPTURE_DEVICE / SWAYRTC_ZEROCOPY_ENCODE_DEVICE
+//! Environment (how a host application drives it):
+//!   ZEROCAP_OUTPUT / ZEROCAP_FPS / ZEROCAP_ENCODER
+//!   ZEROCAP_VA_DEVICE  explicit VA-API render node for vaapi
+//!   ZEROCAP_QP / ZEROCAP_RC / ZEROCAP_GOP / ZEROCAP_BITRATE_KBPS /
+//!   ZEROCAP_VBV_KB     encoder tuning, passed through to FFmpeg
+//!   ZEROCAP_CAPTURE_DEVICE  force the capture-source render node
+//!   ZEROCAP_ZEROCOPY_BIN    path to the zerocopy-capture C binary
+//!   ZEROCAP_ZEROCOPY_CAPTURE_DEVICE / ZEROCAP_ZEROCOPY_ENCODE_DEVICE
 //!                           device roles for the zero-copy pipeline
 
 use anyhow::{bail, Context, Result};
@@ -214,7 +214,7 @@ impl Shm {
         D: Dispatch<wl_shm_pool::WlShmPool, ()> + Dispatch<wl_buffer::WlBuffer, ()> + 'static,
     {
         let len = (stride as usize) * (height as usize);
-        let name = c"swayrtc-capture";
+        let name = c"zerocap";
         let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
         if fd < 0 {
             bail!("memfd_create: {}", std::io::Error::last_os_error());
@@ -372,37 +372,37 @@ fn vaapi_works(va_device: &str) -> bool {
             .unwrap_or(false)
 }
 
-/// Planner consultation for SWAYRTC_ENCODER unset / "auto" (DESIGN.md §2.4).
+/// Planner consultation for ZEROCAP_ENCODER unset / "auto" (DESIGN.md §2.4).
 /// Returns the VA device to attempt, or None for software encoding. This
 /// binary only executes the CPU-side strategies — a zero-copy plan is run
-/// by the C pipeline via capture-sway.sh; here it maps to CPU convert +
+/// by the C pipeline via maybe_exec_zerocopy; here it maps to CPU convert +
 /// VA-API encode on the plan's encode device. Never panics: any probe
 /// failure degrades to the software strategy with the reason logged.
 fn auto_va_device() -> Option<String> {
-    use swayrtc_capture::caps;
+    use zerocap::caps;
     let devs = caps::enumerate_devices();
     if devs.is_empty() {
-        eprintln!("swayrtc-capture: auto: no render nodes found; plan: cpu-convert + x264");
+        eprintln!("zerocap: auto: no render nodes found; plan: cpu-convert + x264");
         return None;
     }
     let (idx, why) = caps::pick_capture_device(&devs);
     let plan = caps::plan(&devs, idx);
-    eprintln!("swayrtc-capture: auto: capture source {} — {why}", devs[idx].short());
-    eprintln!("swayrtc-capture: auto: plan: {}", plan.strategy.name());
+    eprintln!("zerocap: auto: capture source {} — {why}", devs[idx].short());
+    eprintln!("zerocap: auto: plan: {}", plan.strategy.name());
     for line in &plan.lines {
-        eprintln!("swayrtc-capture: auto:   {line}");
+        eprintln!("zerocap: auto:   {line}");
     }
     for note in &plan.notes {
-        eprintln!("swayrtc-capture: auto:   note: {note}");
+        eprintln!("zerocap: auto:   note: {note}");
     }
     if !plan.fallback.is_empty() {
         let names: Vec<&str> = plan.fallback.iter().map(|s| s.name()).collect();
-        eprintln!("swayrtc-capture: auto:   fallback chain: {}", names.join(" -> "));
+        eprintln!("zerocap: auto:   fallback chain: {}", names.join(" -> "));
     }
     match &plan.encode {
         caps::EncodeLoc::Vaapi { node, .. } => Some(
-            // An explicit SWAYRTC_VA_DEVICE still wins over the plan.
-            std::env::var("SWAYRTC_VA_DEVICE")
+            // An explicit ZEROCAP_VA_DEVICE still wins over the plan.
+            std::env::var("ZEROCAP_VA_DEVICE")
                 .unwrap_or_else(|_| node.to_string_lossy().into_owned()),
         ),
         caps::EncodeLoc::X264 => None,
@@ -410,15 +410,15 @@ fn auto_va_device() -> Option<String> {
 }
 
 fn encoder_command(width: u32, height: u32) -> (Command, &'static str) {
-    let fps = std::env::var("SWAYRTC_FPS").unwrap_or_else(|_| "60".into());
-    let bitrate = std::env::var("SWAYRTC_BITRATE").unwrap_or_else(|_| "6M".into());
-    let qp = std::env::var("SWAYRTC_QP").unwrap_or_else(|_| "24".into());
-    let gop = std::env::var("SWAYRTC_GOP").unwrap_or_else(|_| fps.clone());
+    let fps = std::env::var("ZEROCAP_FPS").unwrap_or_else(|_| "60".into());
+    let bitrate = std::env::var("ZEROCAP_BITRATE").unwrap_or_else(|_| "6M".into());
+    let qp = std::env::var("ZEROCAP_QP").unwrap_or_else(|_| "24".into());
+    let gop = std::env::var("ZEROCAP_GOP").unwrap_or_else(|_| fps.clone());
     // Measured capture+encode latency on this host: x264 21 ms (7 ms floor),
     // VA-API 82 ms. The Intel LP encoder keeps too many frames in flight at
-    // 60 fps, so latency wins as the default; SWAYRTC_ENCODER=qsv trades ~60 ms
+    // 60 fps, so latency wins as the default; ZEROCAP_ENCODER=qsv trades ~60 ms
     // of latency for roughly half the CPU.
-    let force = std::env::var("SWAYRTC_ENCODER").unwrap_or_else(|_| "auto".into());
+    let force = std::env::var("ZEROCAP_ENCODER").unwrap_or_else(|_| "auto".into());
     let size = format!("{width}x{height}");
     let fps_arg = fps.clone();
 
@@ -427,13 +427,13 @@ fn encoder_command(width: u32, height: u32) -> (Command, &'static str) {
     // - unset / "auto": the planner decides (DESIGN.md §2.4); the attempt is
     //   still gated by the one-frame smoke test below, and a failure walks
     //   down to x264 with the reason logged.
-    // - anything else ("qsv", "zerocopy", ...): VA-API on SWAYRTC_VA_DEVICE
+    // - anything else ("qsv", "zerocopy", ...): VA-API on ZEROCAP_VA_DEVICE
     //   (default renderD128), as before planner wiring.
     let attempt_va: Option<String> = match force.as_str() {
         "x264" => None,
         "auto" => auto_va_device(),
         _ => Some(
-            std::env::var("SWAYRTC_VA_DEVICE")
+            std::env::var("ZEROCAP_VA_DEVICE")
                 .unwrap_or_else(|_| "/dev/dri/renderD128".into()),
         ),
     };
@@ -441,7 +441,7 @@ fn encoder_command(width: u32, height: u32) -> (Command, &'static str) {
     if let Some(dev) = &attempt_va {
         if !vaapi_ok {
             eprintln!(
-                "swayrtc-capture: VA-API startup validation failed on {dev}; falling back to x264"
+                "zerocap: VA-API startup validation failed on {dev}; falling back to x264"
             );
         }
     }
@@ -512,12 +512,12 @@ fn parse_cli() -> Cli {
             }
             "-h" | "--help" => {
                 println!(
-                    "usage: swayrtc-capture [--output NAME] [--fps N]\n                       [--encoder auto|x264|vaapi|zerocopy] [--probe]\nRaw H.264 (Annex-B) is written to stdout; logs go to stderr.\n--probe prints the capability report and chosen plan, then exits."
+                    "usage: zerocap [--output NAME] [--fps N]\n                       [--encoder auto|x264|vaapi|zerocopy] [--probe]\nRaw H.264 (Annex-B) is written to stdout; logs go to stderr.\n--probe prints the capability report and chosen plan, then exits."
                 );
                 std::process::exit(0);
             }
             other => {
-                eprintln!("swayrtc-capture: ignoring unknown argument {other}");
+                eprintln!("zerocap: ignoring unknown argument {other}");
                 i += 1;
             }
         }
@@ -530,7 +530,7 @@ fn parse_cli() -> Cli {
 /// requested, the plan is a CPU strategy, or the binary could not be
 /// found (the caller then falls through to the CPU path, reason logged).
 fn maybe_exec_zerocopy(requested: &str) {
-    use swayrtc_capture::caps;
+    use zerocap::caps;
     if requested != "zerocopy" && requested != "auto" {
         return;
     }
@@ -546,7 +546,7 @@ fn maybe_exec_zerocopy(requested: &str) {
     // Locate the C binary: env override, next to this executable, the
     // gpu/ subdir of the source-tree layout, then PATH.
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(p) = std::env::var("SWAYRTC_ZEROCOPY_BIN") {
+    if let Ok(p) = std::env::var("ZEROCAP_ZEROCOPY_BIN") {
         candidates.push(PathBuf::from(p));
     }
     if let Ok(exe) = std::env::current_exe() {
@@ -562,58 +562,58 @@ fn maybe_exec_zerocopy(requested: &str) {
         .find(|p| std::fs::metadata(p).map(|m| m.is_file()).unwrap_or(false));
     let Some(bin) = bin else {
         eprintln!(
-            "swayrtc-capture: zerocopy requested but no zerocopy-capture binary found (build gpu/ or set SWAYRTC_ZEROCOPY_BIN); falling back to the CPU path"
+            "zerocap: zerocopy requested but no zerocopy-capture binary found (build gpu/ or set ZEROCAP_ZEROCOPY_BIN); falling back to the CPU path"
         );
         return;
     };
     // Seed the device roles from the plan when the operator did not set
     // them explicitly.
     let mut cmd = Command::new(bin);
-    if std::env::var_os("SWAYRTC_ZEROCOPY_CAPTURE_DEVICE").is_none() {
+    if std::env::var_os("ZEROCAP_ZEROCOPY_CAPTURE_DEVICE").is_none() {
         if let caps::ConvertLoc::Vpp(node) = &plan.convert {
-            cmd.env("SWAYRTC_ZEROCOPY_CAPTURE_DEVICE", node);
+            cmd.env("ZEROCAP_ZEROCOPY_CAPTURE_DEVICE", node);
         }
     }
-    if std::env::var_os("SWAYRTC_ZEROCOPY_ENCODE_DEVICE").is_none() {
+    if std::env::var_os("ZEROCAP_ZEROCOPY_ENCODE_DEVICE").is_none() {
         if let caps::EncodeLoc::Vaapi { node, .. } = &plan.encode {
-            cmd.env("SWAYRTC_ZEROCOPY_ENCODE_DEVICE", node);
+            cmd.env("ZEROCAP_ZEROCOPY_ENCODE_DEVICE", node);
         }
     }
     eprintln!(
-        "swayrtc-capture: exec zero-copy pipeline {} (plan: {})",
+        "zerocap: exec zero-copy pipeline {} (plan: {})",
         bin.display(),
         plan.strategy.name()
     );
     let err = cmd.exec();
-    eprintln!("swayrtc-capture: exec zerocopy-capture failed: {err}; falling back to the CPU path");
+    eprintln!("zerocap: exec zerocopy-capture failed: {err}; falling back to the CPU path");
 }
 
 fn main() -> Result<()> {
     let cli = parse_cli();
     if cli.probe {
-        let devs = swayrtc_capture::caps::enumerate_devices();
-        print!("{}", swayrtc_capture::caps::doctor_report(&devs, true));
+        let devs = zerocap::caps::enumerate_devices();
+        print!("{}", zerocap::caps::doctor_report(&devs, true));
         return Ok(());
     }
     // CLI options take precedence over the environment.
     if let Some(v) = &cli.output {
-        std::env::set_var("SWAYRTC_OUTPUT", v);
+        std::env::set_var("ZEROCAP_OUTPUT", v);
     }
     if let Some(v) = &cli.fps {
-        std::env::set_var("SWAYRTC_FPS", v);
+        std::env::set_var("ZEROCAP_FPS", v);
     }
     let requested = cli
         .encoder
         .clone()
-        .or_else(|| std::env::var("SWAYRTC_ENCODER").ok())
+        .or_else(|| std::env::var("ZEROCAP_ENCODER").ok())
         .unwrap_or_else(|| "auto".to_string())
         .to_lowercase();
     // "vaapi" is the CLI spelling of the encoder labelled "qsv" inside.
     let internal = if requested == "vaapi" { "qsv".to_string() } else { requested.clone() };
-    std::env::set_var("SWAYRTC_ENCODER", &internal);
+    std::env::set_var("ZEROCAP_ENCODER", &internal);
     maybe_exec_zerocopy(&requested);
 
-    let want = std::env::var("SWAYRTC_OUTPUT").unwrap_or_else(|_| "HEADLESS-1".into());
+    let want = std::env::var("ZEROCAP_OUTPUT").ok();
     let conn = Connection::connect_to_env().context("connect to the Wayland session")?;
     let (globals, mut queue) = registry_queue_init::<State>(&conn).context("registry queue")?;
     let qh = queue.handle();
@@ -633,19 +633,35 @@ fn main() -> Result<()> {
         }
     }
     queue.roundtrip(&mut state).context("output enumeration")?;
-    let entry = state
-        .outputs
-        .iter()
-        .find(|e| e.name.as_deref() == Some(want.as_str()))
-        .or_else(|| state.outputs.first())
-        .context("no output to capture")?;
+    // Output selection: an explicitly requested name wins (any name the
+    // compositor advertises is accepted, e.g. HEADLESS-1); otherwise the
+    // first enumerated output — wlroots only advertises enabled outputs
+    // as wl_output globals, so this is the first enabled output.
+    let (entry, why) = match &want {
+        Some(name) => match state.outputs.iter().find(|e| e.name.as_deref() == Some(name.as_str())) {
+            Some(e) => (e, format!("requested output {name}")),
+            None => (
+                state.outputs.first().context("no output to capture")?,
+                format!("requested output {name} not found; fell back to the first enabled output"),
+            ),
+        },
+        None => (
+            state.outputs.first().context("no output to capture")?,
+            "first enabled output (no --output given)".to_string(),
+        ),
+    };
     let output = entry.output.clone();
-    eprintln!("swayrtc-capture: output {} {:?}", want, entry.name);
+    eprintln!(
+        "zerocap: output {} ({}x{}) \u{2014} {why}",
+        entry.name.as_deref().unwrap_or("<unnamed>"),
+        entry.width,
+        entry.height
+    );
 
     let mut encoder = {
         let (mut cmd, kind) = encoder_command(entry.width.max(1), entry.height.max(1));
         let child = cmd.spawn().context("spawning the encoder")?;
-        eprintln!("swayrtc-capture: encoder {kind}");
+        eprintln!("zerocap: encoder {kind}");
         child
     };
     let mut sink = encoder.stdin.take().context("encoder stdin")?;
@@ -669,7 +685,7 @@ fn main() -> Result<()> {
             if let Some(err) = state.failed.take() {
                 // A powered-down or unplugged output fails here; wait for it to
                 // come back instead of tearing the pipeline down.
-                eprintln!("swayrtc-capture: screencopy failed ({err}); retrying");
+                eprintln!("zerocap: screencopy failed ({err}); retrying");
                 std::thread::sleep(std::time::Duration::from_millis(250));
                 continue;
             }
@@ -689,7 +705,7 @@ fn main() -> Result<()> {
         // 3) wait until the pixels are in our shared memory
         while !state.ready {
             if let Some(err) = state.failed.take() {
-                eprintln!("swayrtc-capture: screencopy failed ({err}); retrying");
+                eprintln!("zerocap: screencopy failed ({err}); retrying");
                 std::thread::sleep(std::time::Duration::from_millis(250));
                 continue;
             }
@@ -701,16 +717,16 @@ fn main() -> Result<()> {
             let shm_buf = shm_frame.as_ref().unwrap();
             to_nv12(shm_buf.bytes(), width as usize, height as usize, stride as usize, swap_rb, &mut nv12);
         }
-        if env_usize("SWAYRTC_CAPTURE_LOG", 0) == 1 {
-            eprintln!("swayrtc-capture: convert {:.2} ms", convert_started.elapsed().as_secs_f64() * 1000.0);
+        if env_usize("ZEROCAP_CAPTURE_LOG", 0) == 1 {
+            eprintln!("zerocap: convert {:.2} ms", convert_started.elapsed().as_secs_f64() * 1000.0);
         }
         frame_obj.destroy();
         queue.roundtrip(&mut state).context("flush")?;
 
         let written = sink.write_all(&nv12);
-        if env_usize("SWAYRTC_CAPTURE_LOG", 0) == 1 {
+        if env_usize("ZEROCAP_CAPTURE_LOG", 0) == 1 {
             eprintln!(
-                "swayrtc-capture: frame {} {}x{} stride={} write={:?}",
+                "zerocap: frame {} {}x{} stride={} write={:?}",
                 frames_total.get() + 1, width, height, stride, written.as_ref().err().map(|e| e.to_string())
             );
         }
@@ -722,10 +738,10 @@ fn main() -> Result<()> {
         }
         let n = frames_total.get() + 1;
         frames_total.set(n);
-        if env_usize("SWAYRTC_CAPTURE_LOG", 0) == 1 && n % 60 == 0 {
+        if env_usize("ZEROCAP_CAPTURE_LOG", 0) == 1 && n % 60 == 0 {
             let secs = started.elapsed().as_secs_f64().max(0.001);
             eprintln!(
-                "swayrtc-capture: frames={n} fps={:.1} ts={}",
+                "zerocap: frames={n} fps={:.1} ts={}",
                 n as f64 / secs,
                 epoch_ms()
             );

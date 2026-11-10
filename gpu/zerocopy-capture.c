@@ -1,4 +1,4 @@
-// SwayRTC zero-copy capture: wlr-screencopy into a dma-buf, AMD VPP converts it
+// zerocap zero-copy capture: wlr-screencopy into a dma-buf, AMD VPP converts it
 // to NV12, Intel encodes it. One process, no CPU pixel work.
 //
 // The compositor renders on the AMD GPU (that is where the monitor hangs), so
@@ -255,13 +255,13 @@ static void setup_encoder(int w, int h, int qp, int gop, int kbps) {
     // one big change from occupying the uplink.
     // VBR by default: CQP gives the best quality but cannot bound a frame, and
     // an unbounded frame (measured 190 KB) occupies the uplink for ~250 ms.
-    const char *rc = getenv("SWAYRTC_RC") ? getenv("SWAYRTC_RC") : "vbr";
+    const char *rc = getenv("ZEROCAP_RC") ? getenv("ZEROCAP_RC") : "vbr";
     int is_vbr = strcmp(rc, "cqp") != 0;
     av_opt_set(enc->priv_data, "rc_mode", is_vbr ? "VBR" : "CQP", 0);
     av_opt_set_int(enc->priv_data, "qp", qp, 0);
     // rc_max_rate / rc_buffer_size are AVCodecContext fields, not private
     // options; max_frame_size is the hard per-frame cap.
-    int vbv = getenv("SWAYRTC_VBV") ? atoi(getenv("SWAYRTC_VBV")) : 500000;
+    int vbv = getenv("ZEROCAP_VBV") ? atoi(getenv("ZEROCAP_VBV")) : 500000;
     if (is_vbr) {
         // These are rejected outright in CQP mode ("Max frame size is invalid
         // in CQP rate control mode"), which used to make the encoder fail to
@@ -294,7 +294,7 @@ static void drain(void) {
         // frame. An AUD right after the slices closes it immediately.
         static const unsigned char aud[6] = { 0, 0, 0, 1, 0x09, 0xf0 };
         fwrite(aud, 1, sizeof(aud), stdout);
-        if (getenv("SWAYRTC_TIMING")) {
+        if (getenv("ZEROCAP_TIMING")) {
             struct timespec ts;
             clock_gettime(CLOCK_REALTIME, &ts);
             fprintf(stderr, "packet ts=%lld size=%d\n",
@@ -339,7 +339,7 @@ static void encode_surface(VASurfaceID src, int w, int h, int64_t pts) {
     f->pts = pts;
     double t_send = now_ms();
     if (avcodec_send_frame(enc, f) >= 0) drain();
-    if (getenv("SWAYRTC_TIMING") && pts % 30 == 0) {
+    if (getenv("ZEROCAP_TIMING") && pts % 30 == 0) {
         fprintf(stderr, "enc: send->packet %.1f ms\n", now_ms() - t_send);
     }
     av_frame_free(&f);
@@ -349,10 +349,10 @@ static void encode_surface(VASurfaceID src, int w, int h, int64_t pts) {
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
-    if (getenv("SWAYRTC_OUTPUT")) snprintf(want_output, sizeof(want_output), "%s", getenv("SWAYRTC_OUTPUT"));
-    int qp = getenv("SWAYRTC_QP") ? atoi(getenv("SWAYRTC_QP")) : 18;
-    int gop = getenv("SWAYRTC_GOP") ? atoi(getenv("SWAYRTC_GOP")) : 60;
-    int kbps = getenv("SWAYRTC_BITRATE_KBPS") ? atoi(getenv("SWAYRTC_BITRATE_KBPS")) : 20000;
+    if (getenv("ZEROCAP_OUTPUT")) snprintf(want_output, sizeof(want_output), "%s", getenv("ZEROCAP_OUTPUT"));
+    int qp = getenv("ZEROCAP_QP") ? atoi(getenv("ZEROCAP_QP")) : 18;
+    int gop = getenv("ZEROCAP_GOP") ? atoi(getenv("ZEROCAP_GOP")) : 60;
+    int kbps = getenv("ZEROCAP_BITRATE_KBPS") ? atoi(getenv("ZEROCAP_BITRATE_KBPS")) : 20000;
 
     display = wl_display_connect(NULL);
     if (!display) die("cannot connect to the Wayland display");
@@ -368,8 +368,8 @@ int main(int argc, char **argv) {
     // (DESIGN.md section 2): the capture/convert device is the one whose
     // VPP converts (the compositor renders there), the encode device owns
     // the H.264 encoder. Defaults are the reference machine's pair.
-    const char *cap_node = getenv("SWAYRTC_ZEROCOPY_CAPTURE_DEVICE");
-    const char *enc_node = getenv("SWAYRTC_ZEROCOPY_ENCODE_DEVICE");
+    const char *cap_node = getenv("ZEROCAP_ZEROCOPY_CAPTURE_DEVICE");
+    const char *enc_node = getenv("ZEROCAP_ZEROCOPY_ENCODE_DEVICE");
     amd_dpy = open_va(cap_node ? cap_node : "/dev/dri/renderD129", &amd_fd);
     intel_dpy = open_va(enc_node ? enc_node : "/dev/dri/renderD128", &intel_fd);
     if (!amd_dpy || !intel_dpy) die("cannot open both VA displays");
@@ -434,7 +434,7 @@ int main(int argc, char **argv) {
                 vaDestroySurfaces(amd_dpy, &src, 1);
             }
             double t_enc = now_ms();
-            if (getenv("SWAYRTC_TIMING") && pts % 60 == 0) {
+            if (getenv("ZEROCAP_TIMING") && pts % 60 == 0) {
                 fprintf(stderr, "timing: info %.1f ready %.1f import %.1f encode %.1f total %.1f ms\n",
                         t_info - t0, t_ready - t_info, t_import - t_ready, t_enc - t_import, t_enc - t0);
             }

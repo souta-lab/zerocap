@@ -78,10 +78,16 @@ the plan.
 
 Everything is also settable by environment: `ZEROCAP_OUTPUT`,
 `ZEROCAP_FPS`, `ZEROCAP_ENCODER`, `ZEROCAP_VA_DEVICE`, `ZEROCAP_QP`,
-`ZEROCAP_RC`, `ZEROCAP_GOP`, `ZEROCAP_BITRATE_KBPS`, `ZEROCAP_VBV_KB`,
+`ZEROCAP_RC`, `ZEROCAP_GOP`, `ZEROCAP_BITRATE`, `ZEROCAP_BITRATE_KBPS`, `ZEROCAP_VBV`,
 `ZEROCAP_CAPTURE_DEVICE` (force the capture source),
 `ZEROCAP_ZEROCOPY_CAPTURE_DEVICE` / `ZEROCAP_ZEROCOPY_ENCODE_DEVICE`
 (zero-copy device roles; the reference machine's pair is the default).
+`ZEROCAP_BITRATE` is an FFmpeg-style string (e.g. `6M`) for the CPU encode
+paths (default `6M`); `ZEROCAP_BITRATE_KBPS` applies only to the zero-copy
+pipeline; `ZEROCAP_VBV` is an integer (default 500000) for the zero-copy
+encoder's VBV buffer / max frame size. For debug logging to stderr, set
+`ZEROCAP_TIMING` to any value for zero-copy per-packet/timing lines, or
+`ZEROCAP_CAPTURE_LOG=1` for CPU per-frame conversion/frame stats.
 
 The capture source (which GPU the compositor renders on) is picked as:
 operator override → GPU behind the connected connector (DRM sysfs) →

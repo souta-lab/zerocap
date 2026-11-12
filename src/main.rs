@@ -19,8 +19,12 @@
 //! Environment (how a host application drives it):
 //!   ZEROCAP_OUTPUT / ZEROCAP_FPS / ZEROCAP_ENCODER
 //!   ZEROCAP_VA_DEVICE  explicit VA-API render node for vaapi
-//!   ZEROCAP_QP / ZEROCAP_RC / ZEROCAP_GOP / ZEROCAP_BITRATE_KBPS /
-//!   ZEROCAP_VBV_KB     encoder tuning, passed through to FFmpeg
+//!   ZEROCAP_QP / ZEROCAP_RC / ZEROCAP_GOP  encoder tuning
+//!   ZEROCAP_BITRATE  FFmpeg-style string (e.g. 6M) for CPU encode paths (default 6M)
+//!   ZEROCAP_BITRATE_KBPS  bitrate for the zero-copy pipeline only
+//!   ZEROCAP_VBV  integer VBV buffer / max frame size for zero-copy (default 500000)
+//!   ZEROCAP_TIMING  any value logs zero-copy per-packet/timing lines to stderr
+//!   ZEROCAP_CAPTURE_LOG  1 logs CPU per-frame conversion/frame stats to stderr
 //!   ZEROCAP_CAPTURE_DEVICE  force the capture-source render node
 //!   ZEROCAP_ZEROCOPY_BIN    path to the zerocopy-capture C binary
 //!   ZEROCAP_ZEROCOPY_CAPTURE_DEVICE / ZEROCAP_ZEROCOPY_ENCODE_DEVICE

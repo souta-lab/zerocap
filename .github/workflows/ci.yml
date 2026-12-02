@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # The crate links libva / libva-drm directly (src/caps.rs FFI).
+      - name: Install libva development files
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libva-dev
+      - run: cargo test
+      - run: cargo build
+      # Smoke: on a GPU-less runner the probe must still exit 0 and
+      # report the software fallback plan as JSON.
+      - name: Smoke-test zerocap-probe
+        run: |
+          ./target/debug/zerocap-probe --format json | tee /tmp/probe.json
+          grep -q '"strategy_slug": "cpu-x264"' /tmp/probe.json
+
+  c-pipeline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install C pipeline dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libwayland-dev libva-dev libdrm-dev libgbm-dev libavcodec-dev libavutil-dev
+      - name: Build the zero-copy C pipeline
+        run: ./gpu/build.sh

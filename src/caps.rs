@@ -735,3 +735,184 @@ pub fn doctor_report(devs: &[Device], verbose: bool) -> String {
     }
     out
 }
+
+// ---------------------------------------------------------------------------
+// Unit tests (pure logic only: names, planner, capture-source choice)
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn caps(vpp: bool, encode_profiles: &[(VaProfile, VaEntrypoint)]) -> VaCaps {
+        let mut h264_encode: BTreeMap<VaProfile, Vec<VaEntrypoint>> = BTreeMap::new();
+        for &(p, e) in encode_profiles {
+            h264_encode.entry(p).or_default().push(e);
+        }
+        VaCaps {
+            vendor_string: "test".into(),
+            version: (2, 20),
+            vpp,
+            h264_encode,
+            all: Vec::new(),
+        }
+    }
+
+    fn device(name: &str, va: Result<VaCaps, String>) -> Device {
+        Device {
+            name: name.into(),
+            node: PathBuf::from(format!("/dev/dri/{name}")),
+            pci_vendor: 0x8086,
+            pci_device: 0,
+            vendor_name: "Intel".into(),
+            kernel_driver: "i915".into(),
+            card: None,
+            connectors: Vec::new(),
+            boot_vga: false,
+            va,
+        }
+    }
+
+    const ENC: &[(VaProfile, VaEntrypoint)] =
+        &[(VA_PROFILE_H264_CONSTRAINED_BASELINE, VA_ENTRYPOINT_ENC_SLICE_LP)];
+
+    #[test]
+    fn profile_and_entrypoint_names() {
+        assert_eq!(profile_name(VA_PROFILE_NONE), "None");
+        assert_eq!(profile_name(VA_PROFILE_H264_HIGH), "H264High");
+        assert_eq!(
+            profile_name(VA_PROFILE_H264_CONSTRAINED_BASELINE),
+            "H264ConstrainedBaseline"
+        );
+        assert_eq!(profile_name(999), "Profile(999)");
+        assert_eq!(entrypoint_name(VA_ENTRYPOINT_ENC_SLICE), "EncSlice");
+        // The low-power entrypoint is the one Intel iGPUs expose; it must
+        // keep its own name (the detection trap in the module docs).
+        assert_eq!(entrypoint_name(VA_ENTRYPOINT_ENC_SLICE_LP), "EncSliceLP");
+        assert_eq!(entrypoint_name(VA_ENTRYPOINT_VIDEO_PROC), "VideoProc");
+        assert_eq!(entrypoint_name(999), "Entrypoint(999)");
+    }
+
+    #[test]
+    fn va_caps_encode_queries() {
+        let c = caps(false, ENC);
+        assert!(c.has_h264_encode());
+        assert_eq!(c.baseline_entrypoint(), Some(VA_ENTRYPOINT_ENC_SLICE_LP));
+        let empty = caps(true, &[]);
+        assert!(!empty.has_h264_encode());
+        assert_eq!(empty.baseline_entrypoint(), None);
+        // Encode on a non-baseline profile still counts as H.264 encode,
+        // but yields no baseline entrypoint.
+        let main_only = caps(false, &[(VA_PROFILE_H264_MAIN, VA_ENTRYPOINT_ENC_SLICE)]);
+        assert!(main_only.has_h264_encode());
+        assert_eq!(main_only.baseline_entrypoint(), None);
+    }
+
+    #[test]
+    fn strategy_metadata_is_consistent() {
+        for s in [
+            Strategy::ZeroCopySingle,
+            Strategy::ZeroCopyCross,
+            Strategy::CpuVaapi,
+            Strategy::CpuX264,
+        ] {
+            assert!(!s.name().is_empty());
+            assert!(!s.slug().is_empty());
+            assert!(!s.encoder().is_empty());
+        }
+        assert_eq!(Strategy::ZeroCopySingle.encoder(), "zerocopy");
+        assert_eq!(Strategy::ZeroCopyCross.encoder(), "zerocopy");
+        assert_eq!(Strategy::CpuVaapi.encoder(), "vaapi");
+        assert_eq!(Strategy::CpuX264.encoder(), "x264");
+        assert_eq!(Strategy::CpuX264.slug(), "cpu-x264");
+    }
+
+    #[test]
+    fn plan_zero_copy_single_device() {
+        let devs = vec![device("renderD128", Ok(caps(true, ENC)))];
+        let p = plan(&devs, 0);
+        assert_eq!(p.strategy, Strategy::ZeroCopySingle);
+        assert!(matches!(p.convert, ConvertLoc::Vpp(_)));
+        assert!(matches!(p.encode, EncodeLoc::Vaapi { .. }));
+        assert_eq!(p.fallback, vec![Strategy::CpuVaapi, Strategy::CpuX264]);
+    }
+
+    #[test]
+    fn plan_zero_copy_cross_device() {
+        let devs = vec![
+            device("renderD128", Ok(caps(true, &[]))),
+            device("renderD129", Ok(caps(false, ENC))),
+        ];
+        let p = plan(&devs, 0);
+        assert_eq!(p.strategy, Strategy::ZeroCopyCross);
+        assert!(matches!(p.convert, ConvertLoc::Vpp(_)));
+        match &p.encode {
+            EncodeLoc::Vaapi { node, .. } => {
+                assert_eq!(node, &PathBuf::from("/dev/dri/renderD129"))
+            }
+            other => panic!("expected Vaapi encode, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn plan_cpu_vaapi_when_no_vpp() {
+        let devs = vec![device("renderD128", Ok(caps(false, ENC)))];
+        let p = plan(&devs, 0);
+        assert_eq!(p.strategy, Strategy::CpuVaapi);
+        assert!(matches!(p.convert, ConvertLoc::Cpu));
+        assert_eq!(p.fallback, vec![Strategy::CpuX264]);
+    }
+
+    #[test]
+    fn plan_cpu_x264_when_no_encoder_anywhere() {
+        let devs = vec![
+            device("renderD128", Ok(caps(true, &[]))),
+            device("renderD129", Err("open failed".into())),
+        ];
+        let p = plan(&devs, 0);
+        assert_eq!(p.strategy, Strategy::CpuX264);
+        assert!(matches!(p.encode, EncodeLoc::X264));
+        assert!(p.fallback.is_empty());
+        assert!(!p.notes.is_empty());
+    }
+
+    #[test]
+    fn plan_tolerates_failed_probe() {
+        // A device whose VA probe failed must behave as "no caps",
+        // never panic the planner.
+        let devs = vec![device("renderD128", Err("vaInitialize failed".into()))];
+        let p = plan(&devs, 0);
+        assert_eq!(p.strategy, Strategy::CpuX264);
+    }
+
+    #[test]
+    fn pick_capture_prefers_connected_then_boot_vga_then_first() {
+        let mut a = device("renderD128", Err("x".into()));
+        let mut b = device("renderD129", Err("x".into()));
+        // Neither connected nor boot_vga: first node wins.
+        let devs = vec![
+            device("renderD128", Err("x".into())),
+            device("renderD129", Err("x".into())),
+        ];
+        assert_eq!(pick_capture_device(&devs).0, 0);
+        // boot_vga beats first.
+        b.boot_vga = true;
+        let devs = vec![device("renderD128", Err("x".into())), b];
+        assert_eq!(pick_capture_device(&devs).0, 1);
+        // A connected connector beats boot_vga.
+        a.connectors = vec![("HDMI-A-1".into(), "connected".into())];
+        let mut b2 = device("renderD129", Err("x".into()));
+        b2.boot_vga = true;
+        let devs = vec![a, b2];
+        let (idx, why) = pick_capture_device(&devs);
+        assert_eq!(idx, 0);
+        assert!(why.contains("HDMI-A-1"), "why: {why}");
+    }
+
+    #[test]
+    fn doctor_report_smoke_no_devices() {
+        let out = doctor_report(&[], false);
+        assert!(out.contains("no render nodes"), "report: {out}");
+    }
+}

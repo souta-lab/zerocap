@@ -178,19 +178,17 @@ impl Dispatch<frame::ZwlrScreencopyFrameV1, ()> for State {
     ) {
         match event {
             frame::Event::Buffer {
-                format,
+                format: WEnum::Value(fmt),
                 width,
                 height,
                 stride,
             } => {
-                if let WEnum::Value(fmt) = format {
-                    state.buffer_info = Some((fmt, width, height, stride));
-                }
+                state.buffer_info = Some((fmt, width, height, stride));
             }
-            frame::Event::Flags { flags } => {
-                if let WEnum::Value(f) = flags {
-                    state.y_invert = f.contains(frame::Flags::YInvert);
-                }
+            frame::Event::Flags {
+                flags: WEnum::Value(f),
+            } => {
+                state.y_invert = f.contains(frame::Flags::YInvert);
             }
             frame::Event::Ready { .. } => state.ready = true,
             frame::Event::Failed => state.failed = Some("compositor reported failure".into()),
@@ -362,7 +360,7 @@ fn to_nv12(
         .map(|n| n.get())
         .unwrap_or(4)
         .min(4);
-    let mut rows_per = (height + threads - 1) / threads;
+    let mut rows_per = height.div_ceil(threads);
     rows_per = (rows_per + 1) & !1; // whole 2-row pairs
     let (y_plane, uv_plane) = out.split_at_mut(width * height);
     std::thread::scope(|scope| {
@@ -372,7 +370,7 @@ fn to_nv12(
         while !y_rest.is_empty() {
             let rows = rows_per.min(y_rest.len() / width);
             let (y_chunk, y_tail) = y_rest.split_at_mut(rows * width);
-            let uv_rows = (rows + 1) / 2;
+            let uv_rows = rows.div_ceil(2);
             let (uv_chunk, uv_tail) =
                 uv_rest.split_at_mut(uv_rows.min(uv_rest.len() / width) * width);
             scope.spawn(move || {
@@ -853,7 +851,7 @@ fn main() -> Result<()> {
         }
         let n = frames_total.get() + 1;
         frames_total.set(n);
-        if env_usize("ZEROCAP_CAPTURE_LOG", 0) == 1 && n % 60 == 0 {
+        if env_usize("ZEROCAP_CAPTURE_LOG", 0) == 1 && n.is_multiple_of(60) {
             let secs = started.elapsed().as_secs_f64().max(0.001);
             eprintln!(
                 "zerocap: frames={n} fps={:.1} ts={}",

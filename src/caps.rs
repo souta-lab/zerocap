@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::os::raw::{c_char, c_int, c_void};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 // ---------------------------------------------------------------------------
 // libva FFI (constants verified against /usr/include/va/va.h, libva 2.23)
@@ -275,7 +275,7 @@ pub fn enumerate_devices() -> Vec<Device> {
 // libva probing
 // ---------------------------------------------------------------------------
 
-fn probe_va(node: &PathBuf) -> Result<VaCaps, String> {
+fn probe_va(node: &Path) -> Result<VaCaps, String> {
     let cpath = CString::new(node.to_string_lossy().as_bytes())
         .map_err(|_| "node path contains NUL".to_string())?;
     let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_RDWR) };

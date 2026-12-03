@@ -145,7 +145,7 @@ pub struct Device {
     pub pci_device: u32,
     pub vendor_name: String,
     pub kernel_driver: String,
-    pub card: Option<String>, // card1
+    pub card: Option<String>,              // card1
     pub connectors: Vec<(String, String)>, // (HDMI-A-4, connected|disconnected|unknown)
     pub boot_vga: bool,
     pub va: Result<VaCaps, String>,
@@ -212,8 +212,12 @@ pub fn enumerate_devices() -> Vec<Device> {
     let mut devs = Vec::new();
     for name in names {
         let base = PathBuf::from("/sys/class/drm").join(&name).join("device");
-        let pci_vendor = read_trim(&base.join("vendor")).map(|s| parse_hex(&s)).unwrap_or(0);
-        let pci_device = read_trim(&base.join("device")).map(|s| parse_hex(&s)).unwrap_or(0);
+        let pci_vendor = read_trim(&base.join("vendor"))
+            .map(|s| parse_hex(&s))
+            .unwrap_or(0);
+        let pci_device = read_trim(&base.join("device"))
+            .map(|s| parse_hex(&s))
+            .unwrap_or(0);
         let kernel_driver = fs::read_link(base.join("driver"))
             .ok()
             .and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
@@ -240,8 +244,8 @@ pub fn enumerate_devices() -> Vec<Device> {
                 for e in rd.flatten() {
                     let n = e.file_name().to_string_lossy().into_owned();
                     if let Some(conn) = n.strip_prefix(&prefix) {
-                        let status = read_trim(&e.path().join("status"))
-                            .unwrap_or_else(|| "?".into());
+                        let status =
+                            read_trim(&e.path().join("status")).unwrap_or_else(|| "?".into());
                         connectors.push((conn.to_string(), status));
                     }
                 }
@@ -284,12 +288,8 @@ fn probe_va(node: &PathBuf) -> Result<VaCaps, String> {
     // interface, so stderr is parked at /dev/null for the probing section;
     // everything the probe itself has to say travels via the Result.
     let saved_stderr = unsafe { libc::dup(libc::STDERR_FILENO) };
-    let devnull = unsafe {
-        libc::open(
-            CString::new("/dev/null").unwrap().as_ptr(),
-            libc::O_WRONLY,
-        )
-    };
+    let devnull =
+        unsafe { libc::open(CString::new("/dev/null").unwrap().as_ptr(), libc::O_WRONLY) };
     if saved_stderr >= 0 && devnull >= 0 {
         unsafe { libc::dup2(devnull, libc::STDERR_FILENO) };
     }
@@ -389,7 +389,10 @@ pub fn pick_capture_device(devs: &[Device]) -> (usize, String) {
             .enumerate()
             .find(|(_, d)| d.name == want || d.node.to_string_lossy() == want)
         {
-            return (i, format!("ZEROCAP_CAPTURE_DEVICE={want} (operator override)"));
+            return (
+                i,
+                format!("ZEROCAP_CAPTURE_DEVICE={want} (operator override)"),
+            );
         }
     }
     // 2. Device driving a connected connector.
@@ -683,18 +686,25 @@ pub fn doctor_report(devs: &[Device], verbose: bool) -> String {
                         .h264_encode
                         .iter()
                         .map(|(p, eps)| {
-                            let names: Vec<String> = eps.iter().map(|e| entrypoint_name(*e)).collect();
+                            let names: Vec<String> =
+                                eps.iter().map(|e| entrypoint_name(*e)).collect();
                             format!("{} [{}]", profile_name(*p), names.join(", "))
                         })
                         .collect();
                     out.push_str(&format!("  H.264 enc : {}\n", parts.join("; ")));
                 } else {
-                    out.push_str("  H.264 enc : none (H.264 profiles expose no encode entrypoint)\n");
+                    out.push_str(
+                        "  H.264 enc : none (H.264 profiles expose no encode entrypoint)\n",
+                    );
                 }
                 if verbose {
                     for (p, eps) in &caps.all {
                         let names: Vec<String> = eps.iter().map(|e| entrypoint_name(*e)).collect();
-                        out.push_str(&format!("    {:28} {}\n", profile_name(*p), names.join(", ")));
+                        out.push_str(&format!(
+                            "    {:28} {}\n",
+                            profile_name(*p),
+                            names.join(", ")
+                        ));
                     }
                 }
             }
@@ -774,8 +784,10 @@ mod tests {
         }
     }
 
-    const ENC: &[(VaProfile, VaEntrypoint)] =
-        &[(VA_PROFILE_H264_CONSTRAINED_BASELINE, VA_ENTRYPOINT_ENC_SLICE_LP)];
+    const ENC: &[(VaProfile, VaEntrypoint)] = &[(
+        VA_PROFILE_H264_CONSTRAINED_BASELINE,
+        VA_ENTRYPOINT_ENC_SLICE_LP,
+    )];
 
     #[test]
     fn profile_and_entrypoint_names() {

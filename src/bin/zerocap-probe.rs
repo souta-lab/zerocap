@@ -91,10 +91,7 @@ fn main() {
         .position(|a| a == "--format")
         .and_then(|i| args.get(i + 1))
         .map(|s| s.as_str())
-        .or_else(|| {
-            args.iter()
-                .find_map(|a| a.strip_prefix("--format="))
-        })
+        .or_else(|| args.iter().find_map(|a| a.strip_prefix("--format=")))
         .unwrap_or("human");
 
     let devs = caps::enumerate_devices();

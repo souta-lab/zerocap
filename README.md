@@ -1,5 +1,7 @@
 # zerocap
 
+[![CI](https://github.com/souta-lab/zerocap/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/souta-lab/zerocap/actions/workflows/ci.yml)
+
 Capture an output of a **wlroots compositor** and encode it to H.264.
 zerocap implements the `wlr-screencopy` protocol itself instead of
 shelling out to wf-recorder, converts XRGB → NV12, and pipes raw frames

@@ -46,7 +46,10 @@ use wayland_protocols_wlr::screencopy::v1::client::{
 };
 
 fn env_usize(key: &str, default: usize) -> usize {
-    std::env::var(key).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+    std::env::var(key)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
 }
 
 fn epoch_ms() -> u64 {
@@ -174,7 +177,12 @@ impl Dispatch<frame::ZwlrScreencopyFrameV1, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            frame::Event::Buffer { format, width, height, stride } => {
+            frame::Event::Buffer {
+                format,
+                width,
+                height,
+                stride,
+            } => {
                 if let WEnum::Value(fmt) = format {
                     state.buffer_info = Some((fmt, width, height, stride));
                 }
@@ -241,9 +249,22 @@ impl Shm {
             bail!("mmap: {}", std::io::Error::last_os_error());
         }
         let pool = shm.create_pool(fd.as_fd(), len as i32, qh, ());
-        let buffer = pool.create_buffer(0, width as i32, height as i32, stride as i32, format, qh, ());
+        let buffer = pool.create_buffer(
+            0,
+            width as i32,
+            height as i32,
+            stride as i32,
+            format,
+            qh,
+            (),
+        );
         pool.destroy();
-        Ok(Self { map: map as *mut u8, len, fd, buffer })
+        Ok(Self {
+            map: map as *mut u8,
+            len,
+            fd,
+            buffer,
+        })
     }
 
     fn buffer(&self) -> &wl_buffer::WlBuffer {
@@ -320,16 +341,27 @@ fn convert_rows(
                 }
                 let (r_, g, b) = (sr / 4, sg / 4, sb / 4);
                 target[x] = (((-26 * r_ - 86 * g + 112 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
-                target[x + 1] = (((112 * r_ - 102 * g - 10 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
+                target[x + 1] =
+                    (((112 * r_ - 102 * g - 10 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
             }
             uv_index += 1;
         }
     }
 }
 
-fn to_nv12(pixels: &[u8], width: usize, height: usize, stride: usize, swap_rb: bool, out: &mut Vec<u8>) {
+fn to_nv12(
+    pixels: &[u8],
+    width: usize,
+    height: usize,
+    stride: usize,
+    swap_rb: bool,
+    out: &mut Vec<u8>,
+) {
     out.resize(width * height * 3 / 2, 0);
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(4);
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(4);
     let mut rows_per = (height + threads - 1) / threads;
     rows_per = (rows_per + 1) & !1; // whole 2-row pairs
     let (y_plane, uv_plane) = out.split_at_mut(width * height);
@@ -341,8 +373,11 @@ fn to_nv12(pixels: &[u8], width: usize, height: usize, stride: usize, swap_rb: b
             let rows = rows_per.min(y_rest.len() / width);
             let (y_chunk, y_tail) = y_rest.split_at_mut(rows * width);
             let uv_rows = (rows + 1) / 2;
-            let (uv_chunk, uv_tail) = uv_rest.split_at_mut(uv_rows.min(uv_rest.len() / width) * width);
-            scope.spawn(move || convert_rows(pixels, width, stride, first_row, y_chunk, uv_chunk, swap_rb));
+            let (uv_chunk, uv_tail) =
+                uv_rest.split_at_mut(uv_rows.min(uv_rest.len() / width) * width);
+            scope.spawn(move || {
+                convert_rows(pixels, width, stride, first_row, y_chunk, uv_chunk, swap_rb)
+            });
             first_row += rows;
             y_rest = y_tail;
             uv_rest = uv_tail;
@@ -363,11 +398,27 @@ fn vaapi_works(va_device: &str) -> bool {
     std::path::Path::new(va_device).exists()
         && Command::new("ffmpeg")
             .args([
-                "-nostdin", "-hide_banner", "-loglevel", "error",
-                "-init_hw_device", &format!("vaapi=qs:{va_device}"),
-                "-filter_hw_device", "qs",
-                "-f", "lavfi", "-i", "color=c=black:s=128x128:d=0.05",
-                "-frames:v", "1", "-vf", "hwupload", "-c:v", "h264_vaapi", "-f", "null", "-",
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-init_hw_device",
+                &format!("vaapi=qs:{va_device}"),
+                "-filter_hw_device",
+                "qs",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=128x128:d=0.05",
+                "-frames:v",
+                "1",
+                "-vf",
+                "hwupload",
+                "-c:v",
+                "h264_vaapi",
+                "-f",
+                "null",
+                "-",
             ])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -391,7 +442,10 @@ fn auto_va_device() -> Option<String> {
     }
     let (idx, why) = caps::pick_capture_device(&devs);
     let plan = caps::plan(&devs, idx);
-    eprintln!("zerocap: auto: capture source {} — {why}", devs[idx].short());
+    eprintln!(
+        "zerocap: auto: capture source {} — {why}",
+        devs[idx].short()
+    );
     eprintln!("zerocap: auto: plan: {}", plan.strategy.name());
     for line in &plan.lines {
         eprintln!("zerocap: auto:   {line}");
@@ -437,16 +491,13 @@ fn encoder_command(width: u32, height: u32) -> (Command, &'static str) {
         "x264" => None,
         "auto" => auto_va_device(),
         _ => Some(
-            std::env::var("ZEROCAP_VA_DEVICE")
-                .unwrap_or_else(|_| "/dev/dri/renderD128".into()),
+            std::env::var("ZEROCAP_VA_DEVICE").unwrap_or_else(|_| "/dev/dri/renderD128".into()),
         ),
     };
     let vaapi_ok = attempt_va.as_deref().map(vaapi_works).unwrap_or(false);
     if let Some(dev) = &attempt_va {
         if !vaapi_ok {
-            eprintln!(
-                "zerocap: VA-API startup validation failed on {dev}; falling back to x264"
-            );
+            eprintln!("zerocap: VA-API startup validation failed on {dev}; falling back to x264");
         }
     }
     let va_device = attempt_va.unwrap_or_default();
@@ -454,11 +505,24 @@ fn encoder_command(width: u32, height: u32) -> (Command, &'static str) {
     let mut cmd = Command::new("ffmpeg");
     cmd.args(["-nostdin", "-y", "-hide_banner", "-loglevel", "error"]);
     if vaapi_ok {
-        cmd.args(["-init_hw_device", &format!("vaapi=qs:{va_device}"), "-filter_hw_device", "qs"]);
+        cmd.args([
+            "-init_hw_device",
+            &format!("vaapi=qs:{va_device}"),
+            "-filter_hw_device",
+            "qs",
+        ]);
     }
     cmd.args([
-        "-f", "rawvideo", "-pixel_format", "nv12",
-        "-video_size", &size, "-framerate", &fps_arg, "-i", "pipe:0",
+        "-f",
+        "rawvideo",
+        "-pixel_format",
+        "nv12",
+        "-video_size",
+        &size,
+        "-framerate",
+        &fps_arg,
+        "-i",
+        "pipe:0",
     ]);
     if vaapi_ok {
         cmd.args(["-filter_threads", "1", "-threads", "1"]);
@@ -467,19 +531,29 @@ fn encoder_command(width: u32, height: u32) -> (Command, &'static str) {
         cmd.args(["-profile:v", "constrained_baseline"]);
         cmd.args(["-maxrate", &bitrate, "-bufsize", "1M"]);
     } else {
-        cmd.args(["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency"]);
+        cmd.args([
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-tune",
+            "zerolatency",
+        ]);
         cmd.args(["-profile:v", "baseline", "-qp", "0", "-crf", &qp]);
         cmd.args(["-maxrate", &bitrate, "-bufsize", "1M"]);
     }
-    cmd.args(["-bf", "0", "-g", &gop, "-pix_fmt", "yuv420p", "-f", "h264", "pipe:1"]);
-    cmd.stdin(Stdio::piped()).stdout(Stdio::inherit()).stderr(Stdio::inherit());
+    cmd.args([
+        "-bf", "0", "-g", &gop, "-pix_fmt", "yuv420p", "-f", "h264", "pipe:1",
+    ]);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
     (cmd, if vaapi_ok { "qsv" } else { "x264" })
 }
 
 // ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
-
 
 // ---------------------------------------------------------------------------
 // CLI (DESIGN.md §3) + zero-copy handoff
@@ -493,7 +567,12 @@ struct Cli {
 }
 
 fn parse_cli() -> Cli {
-    let mut cli = Cli { output: None, fps: None, encoder: None, probe: false };
+    let mut cli = Cli {
+        output: None,
+        fps: None,
+        encoder: None,
+        probe: false,
+    };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
@@ -613,7 +692,11 @@ fn main() -> Result<()> {
         .unwrap_or_else(|| "auto".to_string())
         .to_lowercase();
     // "vaapi" is the CLI spelling of the encoder labelled "qsv" inside.
-    let internal = if requested == "vaapi" { "qsv".to_string() } else { requested.clone() };
+    let internal = if requested == "vaapi" {
+        "qsv".to_string()
+    } else {
+        requested.clone()
+    };
     std::env::set_var("ZEROCAP_ENCODER", &internal);
     maybe_exec_zerocopy(&requested);
 
@@ -632,8 +715,14 @@ fn main() -> Result<()> {
     let _ = &registry;
     for global in globals.contents().clone_list() {
         if global.interface == "wl_output" {
-            let output: wl_output::WlOutput = registry.bind(global.name, 4u32.min(global.version), &qh, ());
-            state.outputs.push(OutputEntry { output, name: None, width: 0, height: 0 });
+            let output: wl_output::WlOutput =
+                registry.bind(global.name, 4u32.min(global.version), &qh, ());
+            state.outputs.push(OutputEntry {
+                output,
+                name: None,
+                width: 0,
+                height: 0,
+            });
         }
     }
     queue.roundtrip(&mut state).context("output enumeration")?;
@@ -642,7 +731,11 @@ fn main() -> Result<()> {
     // first enumerated output — wlroots only advertises enabled outputs
     // as wl_output globals, so this is the first enabled output.
     let (entry, why) = match &want {
-        Some(name) => match state.outputs.iter().find(|e| e.name.as_deref() == Some(name.as_str())) {
+        Some(name) => match state
+            .outputs
+            .iter()
+            .find(|e| e.name.as_deref() == Some(name.as_str()))
+        {
             Some(e) => (e, format!("requested output {name}")),
             None => (
                 state.outputs.first().context("no output to capture")?,
@@ -693,7 +786,9 @@ fn main() -> Result<()> {
                 std::thread::sleep(std::time::Duration::from_millis(250));
                 continue;
             }
-            queue.blocking_dispatch(&mut state).context("waiting for the buffer layout")?;
+            queue
+                .blocking_dispatch(&mut state)
+                .context("waiting for the buffer layout")?;
         }
         let (format, width, height, stride) = state
             .buffer_info
@@ -713,16 +808,28 @@ fn main() -> Result<()> {
                 std::thread::sleep(std::time::Duration::from_millis(250));
                 continue;
             }
-            queue.blocking_dispatch(&mut state).context("waiting for the captured frame")?;
+            queue
+                .blocking_dispatch(&mut state)
+                .context("waiting for the captured frame")?;
         }
         let swap_rb = matches!(format, wl_shm::Format::Xbgr8888 | wl_shm::Format::Abgr8888);
         let convert_started = std::time::Instant::now();
         {
             let shm_buf = shm_frame.as_ref().unwrap();
-            to_nv12(shm_buf.bytes(), width as usize, height as usize, stride as usize, swap_rb, &mut nv12);
+            to_nv12(
+                shm_buf.bytes(),
+                width as usize,
+                height as usize,
+                stride as usize,
+                swap_rb,
+                &mut nv12,
+            );
         }
         if env_usize("ZEROCAP_CAPTURE_LOG", 0) == 1 {
-            eprintln!("zerocap: convert {:.2} ms", convert_started.elapsed().as_secs_f64() * 1000.0);
+            eprintln!(
+                "zerocap: convert {:.2} ms",
+                convert_started.elapsed().as_secs_f64() * 1000.0
+            );
         }
         frame_obj.destroy();
         queue.roundtrip(&mut state).context("flush")?;
@@ -731,7 +838,11 @@ fn main() -> Result<()> {
         if env_usize("ZEROCAP_CAPTURE_LOG", 0) == 1 {
             eprintln!(
                 "zerocap: frame {} {}x{} stride={} write={:?}",
-                frames_total.get() + 1, width, height, stride, written.as_ref().err().map(|e| e.to_string())
+                frames_total.get() + 1,
+                width,
+                height,
+                stride,
+                written.as_ref().err().map(|e| e.to_string())
             );
         }
         if written.is_err() {

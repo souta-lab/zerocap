@@ -11,7 +11,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      # Warnings are reported but not yet denied: 6 pre-existing warnings
+      # (ptr_arg, collapsible_match, manual_div_ceil, manual_is_multiple_of).
+      - run: cargo clippy --all-targets
       # The crate links libva / libva-drm directly (src/caps.rs FFI).
       - name: Install libva development files
         run: |

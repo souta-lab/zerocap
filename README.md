@@ -10,7 +10,7 @@ to FFmpeg. Next to the CPU path sits an optional zero-copy pipeline
 conversion → encoder without a CPU copy.
 
 Outputs are enumerated through the Wayland registry (`wl_output` names
-and current modes) — no compositor IPC is involved. `--output <name>`
+and current modes); no compositor IPC is involved. `--output <name>`
 selects one explicitly; without it, the first enabled output is used
 and the choice is logged with its reason.
 
@@ -18,17 +18,17 @@ and the choice is logged with its reason.
 
 Hardware differs per machine, so the binary does not assume a pipeline.
 On startup it probes every DRM render node through VA-API directly
-(libva FFI — entrypoints, profiles, PCI identity, `/sys` facts) and
+(libva FFI: entrypoints, profiles, PCI identity, `/sys` facts) and
 builds a capability model. A planner then picks the first strategy that
 fits, logging every rejection reason:
 
-1. **zero-copy, single-device** — the capture device converts (VPP) and
+1. **zero-copy, single-device**: the capture device converts (VPP) and
    encodes on the same GPU (typical: Intel iGPU laptops, AMD APUs).
-2. **zero-copy, cross-device** — the capture device converts, a second
+2. **zero-copy, cross-device**: the capture device converts, a second
    device encodes (the multi-GPU desktop the C pipeline was built for).
-3. **CPU convert + VA-API encode** — frames are converted on the CPU
+3. **CPU convert + VA-API encode**: frames are converted on the CPU
    and encoded on any device with an H.264 entrypoint.
-4. **CPU convert + x264** — works anywhere; the universal fallback.
+4. **CPU convert + x264**: works anywhere; the universal fallback.
 
 Watch out for one detection trap the probe is written around: on Intel,
 the low-power encoder (`h264_vaapi`) appears **only** as the
@@ -43,8 +43,8 @@ reason logged; auto-selection never hard-crashes the capture.
 
 | Path | What |
 | --- | --- |
-| `src/main.rs` | `zerocap` — screencopy client, CPU convert, FFmpeg encode; strategies 3–4, and it execs the C pipeline when the plan is zero-copy |
-| `src/bin/zerocap-probe.rs` | `zerocap-probe` — prints the capability report and the chosen plan (`--format text\|env\|json`) |
+| `src/main.rs` | `zerocap`: screencopy client, CPU convert, FFmpeg encode; strategies 3–4, and it execs the C pipeline when the plan is zero-copy |
+| `src/bin/zerocap-probe.rs` | `zerocap-probe`: prints the capability report and the chosen plan (`--format text\|env\|json`) |
 | `src/caps.rs` | Shared capability probe + planner used by both binaries |
 | `gpu/zerocopy-capture.c` | Zero-copy pipeline: wlr-screencopy-unstable-v1 client, VA VPP conversion on the render GPU, VA-API H.264 encode on the encoder GPU |
 | `gpu/zerocopy-encode.c` | Encoder-library variant of the same pipeline (dma-buf fds over a Unix socket) |
@@ -100,7 +100,7 @@ operator override → GPU behind the connected connector (DRM sysfs) →
 
 Any wlroots-based compositor that exposes `zwlr_screencopy_manager_v1`
 works: Sway, Hyprland, river, Wayfire, Labwc, and others. zerocap is
-capture-only — input injection is out of scope.
+capture-only; input injection is out of scope.
 
 It was originally developed as the capture component of a WebRTC remote
 desktop running on Sway, then split out and generalized; the strategy
@@ -123,4 +123,4 @@ model and the EncSliceLP detection above come from that machine.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).

@@ -45,6 +45,9 @@ jobs:
         run: |
           ./target/debug/zerocap-probe --format json | tee /tmp/probe.json
           grep -q '"strategy_slug": "cpu-x264"' /tmp/probe.json
+          ./target/debug/zerocap-probe --diagnose | tee /tmp/diagnose.json
+          grep -q '"strategy_slug": "cpu-x264"' /tmp/diagnose.json
+          grep -q '"rejected"' /tmp/diagnose.json
 
   c-pipeline:
     runs-on: ubuntu-latest

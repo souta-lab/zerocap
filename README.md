@@ -70,6 +70,11 @@ zerocap --output HEADLESS-1 --fps 30 --encoder auto > stream.h264
 
 # Machine-readable plan for scripts:
 zerocap-probe --format env
+
+# Full diagnostic for bug reports (structured JSON: per-device VA-API
+# encoder candidates, the plan, its fallback chain, and the reason each
+# ruled-out strategy was rejected):
+zerocap-probe --diagnose
 ```
 
 `--encoder` accepts `auto` (default), `x264`, `vaapi`, `zerocopy`. With

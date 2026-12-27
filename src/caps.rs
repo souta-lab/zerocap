@@ -884,6 +884,20 @@ pub fn diagnostic_json(devs: &[Device], verbose: bool) -> serde_json::Value {
         })
         .collect();
 
+    let no_devices_rejected: Vec<serde_json::Value> = [
+        Strategy::ZeroCopySingle,
+        Strategy::ZeroCopyCross,
+        Strategy::CpuVaapi,
+    ]
+    .iter()
+    .map(|s| {
+        serde_json::json!({
+            "strategy": s.name(),
+            "strategy_slug": s.slug(),
+            "reason": "no render nodes found under /sys/class/drm",
+        })
+    })
+    .collect();
     let (capture, plan) = if devs.is_empty() {
         (
             serde_json::Value::Null,
@@ -898,20 +912,7 @@ pub fn diagnostic_json(devs: &[Device], verbose: bool) -> serde_json::Value {
                 "lines": [],
                 "notes": ["no render nodes found under /sys/class/drm"],
                 "fallback": [],
-                "rejected": [
-                    Strategy::ZeroCopySingle,
-                    Strategy::ZeroCopyCross,
-                    Strategy::CpuVaapi,
-                ]
-                .iter()
-                .map(|s| {
-                    serde_json::json!({
-                        "strategy": s.name(),
-                        "strategy_slug": s.slug(),
-                        "reason": "no render nodes found under /sys/class/drm",
-                    })
-                })
-                .collect::<Vec<_>>(),
+                "rejected": no_devices_rejected,
             }),
         )
     } else {

@@ -11,6 +11,12 @@
 //!   zerocap-probe [--verbose]              human-readable doctor report
 //!   zerocap-probe --format env             ZEROCAP_PLAN_* assignments (shell)
 //!   zerocap-probe --format json            the plan as one JSON object
+//!   zerocap-probe --diagnose [--verbose]   full diagnostic as structured
+//!                                          JSON: per-device VA-API encoder
+//!                                          candidates, the plan, its
+//!                                          fallback chain and the rejection
+//!                                          reason for every ruled-out
+//!                                          strategy (see caps::diagnostic_json)
 
 use zerocap::caps::{self, ConvertLoc, EncodeLoc, Strategy};
 
@@ -86,6 +92,12 @@ fn print_json(devs: &[caps::Device]) {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let verbose = args.iter().any(|a| a == "--verbose" || a == "-v");
+    if args.iter().any(|a| a == "--diagnose") {
+        let devs = caps::enumerate_devices();
+        let value = caps::diagnostic_json(&devs, verbose);
+        println!("{}", serde_json::to_string_pretty(&value).unwrap());
+        return;
+    }
     let format = args
         .iter()
         .position(|a| a == "--format")

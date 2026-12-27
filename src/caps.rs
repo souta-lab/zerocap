@@ -469,6 +469,17 @@ pub enum EncodeLoc {
     X264,
 }
 
+/// A strategy the planner considered and rejected, with the reason.
+/// The same reasons also appear as free-text `notes` in the human
+/// report; this structured form is what the diagnostic JSON mode
+/// (`zerocap-probe --diagnose`) emits, so fallback decisions are
+/// machine-readable.
+#[derive(Clone, Debug)]
+pub struct Rejection {
+    pub strategy: Strategy,
+    pub reason: String,
+}
+
 pub struct Plan {
     pub strategy: Strategy,
     pub capture_node: PathBuf,
@@ -478,11 +489,13 @@ pub struct Plan {
     pub lines: Vec<String>,
     pub notes: Vec<String>,
     pub fallback: Vec<Strategy>,
+    pub rejected: Vec<Rejection>,
 }
 
 pub fn plan(devs: &[Device], capture_idx: usize) -> Plan {
     let cap = &devs[capture_idx];
     let mut notes: Vec<String> = Vec::new();
+    let mut rejected: Vec<Rejection> = Vec::new();
 
     let encoders: Vec<&Device> = devs.iter().filter(|d| d.has_h264_encode()).collect();
     let other_encoder = encoders
@@ -518,18 +531,33 @@ pub fn plan(devs: &[Device], capture_idx: usize) -> Plan {
             ],
             notes,
             fallback: fallback_chain(devs),
+            rejected,
         };
     }
     if cap.vpp() && !cap.has_h264_encode() {
-        notes.push(format!(
-            "strategy 1 (zero-copy single-device) rejected: capture device {} has VPP but no H.264 encode entrypoint",
+        let reason = format!(
+            "capture device {} has VPP but no H.264 encode entrypoint",
             cap.node.display()
+        );
+        notes.push(format!(
+            "strategy 1 (zero-copy single-device) rejected: {reason}"
         ));
+        rejected.push(Rejection {
+            strategy: Strategy::ZeroCopySingle,
+            reason,
+        });
     } else if !cap.vpp() {
-        notes.push(format!(
-            "strategy 1 (zero-copy single-device) rejected: capture device {} has no VideoProc entrypoint",
+        let reason = format!(
+            "capture device {} has no VideoProc entrypoint",
             cap.node.display()
+        );
+        notes.push(format!(
+            "strategy 1 (zero-copy single-device) rejected: {reason}"
         ));
+        rejected.push(Rejection {
+            strategy: Strategy::ZeroCopySingle,
+            reason,
+        });
     }
 
     // Strategy 2: zero-copy, cross-device.
@@ -560,13 +588,29 @@ pub fn plan(devs: &[Device], capture_idx: usize) -> Plan {
                     ],
                     notes,
                     fallback: fallback_chain(devs),
+                    rejected,
                 };
             }
         }
-        notes.push(
-            "strategy 2 (zero-copy cross-device) rejected: no other device has an H.264 encode entrypoint"
-                .into(),
-        );
+        let reason = "no other device has an H.264 encode entrypoint".to_string();
+        notes.push(format!(
+            "strategy 2 (zero-copy cross-device) rejected: {reason}"
+        ));
+        rejected.push(Rejection {
+            strategy: Strategy::ZeroCopyCross,
+            reason,
+        });
+    } else {
+        // No VPP on the capture device: cross-device zero-copy needs the
+        // same VPP conversion as single-device, so it is out as well.
+        // (No note: the strategy 1 note already states the missing VPP.)
+        rejected.push(Rejection {
+            strategy: Strategy::ZeroCopyCross,
+            reason: format!(
+                "capture device {} has no VideoProc entrypoint (zero-copy conversion requires VPP)",
+                cap.node.display()
+            ),
+        });
     }
 
     // Strategy 3: CPU convert + VA-API encode (prefer encoder on capture device).
@@ -614,13 +658,19 @@ pub fn plan(devs: &[Device], capture_idx: usize) -> Plan {
             ],
             notes,
             fallback: vec![Strategy::CpuX264],
+            rejected,
         };
     }
 
     // Strategy 4: software.
-    notes.push(
-        "strategy 3 rejected: no device exposes an H.264 encode entrypoint; strategy 4 (software) selected".into(),
-    );
+    let reason = "no device exposes an H.264 encode entrypoint".to_string();
+    notes.push(format!(
+        "strategy 3 rejected: {reason}; strategy 4 (software) selected"
+    ));
+    rejected.push(Rejection {
+        strategy: Strategy::CpuVaapi,
+        reason,
+    });
     Plan {
         strategy: Strategy::CpuX264,
         capture_node: cap.node.clone(),
@@ -634,6 +684,7 @@ pub fn plan(devs: &[Device], capture_idx: usize) -> Plan {
         ],
         notes,
         fallback: Vec::new(),
+        rejected,
     }
 }
 
@@ -744,6 +795,181 @@ pub fn doctor_report(devs: &[Device], verbose: bool) -> String {
         out.push_str(&format!("  fallback chain: {}\n", names.join(" -> ")));
     }
     out
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostic report (structured JSON; `zerocap-probe --diagnose`)
+// ---------------------------------------------------------------------------
+
+/// Full capability-planning diagnostic as one structured JSON value.
+///
+/// `--format json` on zerocap-probe prints only the chosen plan. This
+/// diagnostic mode is the superset a bug report or a support script
+/// needs: every device's VA-API state, the H.264 encoder candidates
+/// (profile -> encode entrypoints) per device, the capture-source
+/// choice and its reason, the chosen plan, its fallback chain, and the
+/// structured rejection reason for every strategy the planner ruled
+/// out on the way to that plan.
+pub fn diagnostic_json(devs: &[Device], verbose: bool) -> serde_json::Value {
+    let devices: Vec<serde_json::Value> = devs
+        .iter()
+        .map(|d| {
+            let va = match &d.va {
+                Ok(caps) => {
+                    let candidates: Vec<serde_json::Value> = caps
+                        .h264_encode
+                        .iter()
+                        .map(|(p, eps)| {
+                            serde_json::json!({
+                                "profile": profile_name(*p),
+                                "profile_id": p,
+                                "entrypoints": eps.iter().map(|e| {
+                                    serde_json::json!({
+                                        "name": entrypoint_name(*e),
+                                        "id": e,
+                                    })
+                                }).collect::<Vec<_>>(),
+                            })
+                        })
+                        .collect();
+                    let mut v = serde_json::json!({
+                        "status": "ok",
+                        "error": null,
+                        "vendor_string": caps.vendor_string,
+                        "version": [caps.version.0, caps.version.1],
+                        "vpp": caps.vpp,
+                        "h264_encode_candidates": candidates,
+                    });
+                    if verbose {
+                        v["profiles"] = serde_json::json!(caps
+                            .all
+                            .iter()
+                            .map(|(p, eps)| {
+                                serde_json::json!({
+                                    "profile": profile_name(*p),
+                                    "profile_id": p,
+                                    "entrypoints": eps
+                                        .iter()
+                                        .map(|e| entrypoint_name(*e))
+                                        .collect::<Vec<_>>(),
+                                })
+                            })
+                            .collect::<Vec<_>>());
+                    }
+                    v
+                }
+                Err(e) => serde_json::json!({
+                    "status": "error",
+                    "error": e,
+                    "vendor_string": null,
+                    "version": null,
+                    "vpp": false,
+                    "h264_encode_candidates": [],
+                }),
+            };
+            serde_json::json!({
+                "name": d.name,
+                "node": d.node.display().to_string(),
+                "pci_vendor": format!("{:#06x}", d.pci_vendor),
+                "pci_vendor_name": d.vendor_name,
+                "pci_device": format!("{:#06x}", d.pci_device),
+                "kernel_driver": d.kernel_driver,
+                "card": d.card,
+                "boot_vga": d.boot_vga,
+                "connectors": d.connectors.iter().map(|(n, s)| {
+                    serde_json::json!({ "name": n, "status": s })
+                }).collect::<Vec<_>>(),
+                "va": va,
+            })
+        })
+        .collect();
+
+    let (capture, plan) = if devs.is_empty() {
+        (
+            serde_json::Value::Null,
+            serde_json::json!({
+                "strategy": Strategy::CpuX264.name(),
+                "strategy_slug": Strategy::CpuX264.slug(),
+                "encoder": Strategy::CpuX264.encoder(),
+                "capture_device": null,
+                "convert": "cpu",
+                "convert_device": null,
+                "encode": { "kind": "x264" },
+                "lines": [],
+                "notes": ["no render nodes found under /sys/class/drm"],
+                "fallback": [],
+                "rejected": [
+                    Strategy::ZeroCopySingle,
+                    Strategy::ZeroCopyCross,
+                    Strategy::CpuVaapi,
+                ]
+                .iter()
+                .map(|s| {
+                    serde_json::json!({
+                        "strategy": s.name(),
+                        "strategy_slug": s.slug(),
+                        "reason": "no render nodes found under /sys/class/drm",
+                    })
+                })
+                .collect::<Vec<_>>(),
+            }),
+        )
+    } else {
+        let (cap_idx, why) = pick_capture_device(devs);
+        let p = plan(devs, cap_idx);
+        let (convert, convert_device) = match &p.convert {
+            ConvertLoc::Vpp(node) => ("vpp", Some(node.display().to_string())),
+            ConvertLoc::Cpu => ("cpu", None),
+        };
+        let encode = match &p.encode {
+            EncodeLoc::Vaapi { node, entrypoint } => serde_json::json!({
+                "kind": "vaapi",
+                "device": node.display().to_string(),
+                "entrypoint": entrypoint,
+            }),
+            EncodeLoc::X264 => serde_json::json!({ "kind": "x264" }),
+        };
+        (
+            serde_json::json!({
+                "device": p.capture_node.display().to_string(),
+                "description": p.capture_desc,
+                "reason": why,
+            }),
+            serde_json::json!({
+                "strategy": p.strategy.name(),
+                "strategy_slug": p.strategy.slug(),
+                "encoder": p.strategy.encoder(),
+                "capture_device": p.capture_node.display().to_string(),
+                "convert": convert,
+                "convert_device": convert_device,
+                "encode": encode,
+                "lines": p.lines,
+                "notes": p.notes,
+                "fallback": p.fallback.iter().map(|s| {
+                    serde_json::json!({
+                        "strategy": s.name(),
+                        "strategy_slug": s.slug(),
+                        "encoder": s.encoder(),
+                    })
+                }).collect::<Vec<_>>(),
+                "rejected": p.rejected.iter().map(|r| {
+                    serde_json::json!({
+                        "strategy": r.strategy.name(),
+                        "strategy_slug": r.strategy.slug(),
+                        "reason": r.reason,
+                    })
+                }).collect::<Vec<_>>(),
+            }),
+        )
+    };
+
+    serde_json::json!({
+        "schema_version": 1,
+        "tool": "zerocap-probe --diagnose",
+        "devices": devices,
+        "capture": capture,
+        "plan": plan,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -926,5 +1152,92 @@ mod tests {
     fn doctor_report_smoke_no_devices() {
         let out = doctor_report(&[], false);
         assert!(out.contains("no render nodes"), "report: {out}");
+    }
+
+    #[test]
+    fn plan_records_structured_rejections() {
+        // VPP but no encoder anywhere: strategies 1, 2 and 3 are all
+        // rejected with reasons, in consideration order.
+        let devs = vec![device("renderD128", Ok(caps(true, &[])))];
+        let p = plan(&devs, 0);
+        assert_eq!(p.strategy, Strategy::CpuX264);
+        let rejected: Vec<Strategy> = p.rejected.iter().map(|r| r.strategy).collect();
+        assert_eq!(
+            rejected,
+            vec![
+                Strategy::ZeroCopySingle,
+                Strategy::ZeroCopyCross,
+                Strategy::CpuVaapi
+            ]
+        );
+        assert!(p.rejected.iter().all(|r| !r.reason.is_empty()));
+        // No VPP: single-device and cross-device both fall to the
+        // missing VideoProc entrypoint, CPU+VA-API still wins.
+        let devs = vec![device("renderD128", Ok(caps(false, ENC)))];
+        let p = plan(&devs, 0);
+        assert_eq!(p.strategy, Strategy::CpuVaapi);
+        let rejected: Vec<Strategy> = p.rejected.iter().map(|r| r.strategy).collect();
+        assert_eq!(
+            rejected,
+            vec![Strategy::ZeroCopySingle, Strategy::ZeroCopyCross]
+        );
+        // A winning first strategy rejects nothing.
+        let devs = vec![device("renderD128", Ok(caps(true, ENC)))];
+        assert!(plan(&devs, 0).rejected.is_empty());
+    }
+
+    #[test]
+    fn diagnostic_json_includes_encoder_candidates() {
+        let devs = vec![device("renderD128", Ok(caps(true, ENC)))];
+        let v = diagnostic_json(&devs, false);
+        assert_eq!(v["schema_version"], 1);
+        let cands = &v["devices"][0]["va"]["h264_encode_candidates"];
+        assert_eq!(cands[0]["profile"], "H264ConstrainedBaseline");
+        assert_eq!(cands[0]["entrypoints"][0]["name"], "EncSliceLP");
+        assert_eq!(v["devices"][0]["va"]["vpp"], true);
+        assert_eq!(v["capture"]["device"], "/dev/dri/renderD128");
+        assert_eq!(v["plan"]["strategy_slug"], "zerocopy-single-device");
+        assert_eq!(v["plan"]["encode"]["kind"], "vaapi");
+        let fb: Vec<&str> = v["plan"]["fallback"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["strategy_slug"].as_str().unwrap())
+            .collect();
+        assert_eq!(fb, vec!["cpu-vaapi", "cpu-x264"]);
+        assert!(v["plan"]["rejected"].as_array().unwrap().is_empty());
+        // Verbose adds the full profile table.
+        let v = diagnostic_json(&devs, true);
+        assert!(v["devices"][0]["va"]["profiles"].is_array());
+    }
+
+    #[test]
+    fn diagnostic_json_includes_fallback_reasons() {
+        let devs = vec![
+            device("renderD128", Ok(caps(true, &[]))),
+            device("renderD129", Err("open failed".into())),
+        ];
+        let v = diagnostic_json(&devs, false);
+        assert_eq!(v["plan"]["strategy_slug"], "cpu-x264");
+        let rejected = v["plan"]["rejected"].as_array().unwrap();
+        assert_eq!(rejected.len(), 3);
+        assert_eq!(rejected[0]["strategy_slug"], "zerocopy-single-device");
+        assert!(rejected[0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("no H.264 encode entrypoint"));
+        assert_eq!(rejected[2]["strategy_slug"], "cpu-vaapi");
+        // A failed probe is reported as an error, not as empty caps.
+        assert_eq!(v["devices"][1]["va"]["status"], "error");
+        assert_eq!(v["devices"][1]["va"]["error"], "open failed");
+    }
+
+    #[test]
+    fn diagnostic_json_no_devices() {
+        let v = diagnostic_json(&[], false);
+        assert!(v["devices"].as_array().unwrap().is_empty());
+        assert!(v["capture"].is_null());
+        assert_eq!(v["plan"]["strategy_slug"], "cpu-x264");
+        assert_eq!(v["plan"]["rejected"].as_array().unwrap().len(), 3);
     }
 }

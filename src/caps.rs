@@ -798,6 +798,136 @@ pub fn doctor_report(devs: &[Device], verbose: bool) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// zerocopy-capture binary search (shared by zerocap's exec path in main.rs
+// and the --diagnose report, so the two can never disagree)
+// ---------------------------------------------------------------------------
+
+/// One candidate location for the `zerocopy-capture` C binary, with the
+/// outcome of probing it.
+#[derive(Debug, Clone)]
+pub struct ZerocopyBinaryCandidate {
+    /// Candidate path as constructed (the last candidate is the bare
+    /// name `zerocopy-capture`, resolved against the process CWD / PATH
+    /// lookup rules of the OS, exactly as the exec path uses it).
+    pub path: PathBuf,
+    /// Where this candidate came from: `env:ZEROCAP_ZEROCOPY_BIN`,
+    /// `exe-dir`, `exe-dir/../gpu`, `exe-dir/../../gpu`, or `path`.
+    pub source: &'static str,
+    /// Anything exists at this path.
+    pub exists: bool,
+    /// A regular file exists at this path (the exec path's criterion).
+    pub is_file: bool,
+    /// This is the candidate the exec path would use (first regular file).
+    pub selected: bool,
+}
+
+/// Result of searching every candidate location for `zerocopy-capture`.
+#[derive(Debug, Clone)]
+pub struct ZerocopyBinarySearch {
+    pub candidates: Vec<ZerocopyBinaryCandidate>,
+    /// The candidate the exec path would run, if any.
+    pub selected: Option<PathBuf>,
+}
+
+/// The candidate list, in search order: the `ZEROCAP_ZEROCOPY_BIN`
+/// override, next to the running executable, the `gpu/` subdir of the
+/// source-tree layouts, then the bare name.
+pub fn zerocopy_binary_candidates(
+    env_override: Option<PathBuf>,
+    exe_dir: Option<&Path>,
+) -> Vec<(PathBuf, &'static str)> {
+    let mut out: Vec<(PathBuf, &'static str)> = Vec::new();
+    if let Some(p) = env_override {
+        out.push((p, "env:ZEROCAP_ZEROCOPY_BIN"));
+    }
+    if let Some(dir) = exe_dir {
+        out.push((dir.join("zerocopy-capture"), "exe-dir"));
+        out.push((dir.join("../gpu/zerocopy-capture"), "exe-dir/../gpu"));
+        out.push((dir.join("../../gpu/zerocopy-capture"), "exe-dir/../../gpu"));
+    }
+    out.push((PathBuf::from("zerocopy-capture"), "path"));
+    out
+}
+
+/// Probe every candidate on disk. The selection rule matches the exec
+/// path in main.rs: the first candidate that is a regular file wins.
+pub fn search_zerocopy_binary(
+    env_override: Option<PathBuf>,
+    exe_dir: Option<&Path>,
+) -> ZerocopyBinarySearch {
+    let mut selected: Option<PathBuf> = None;
+    let candidates = zerocopy_binary_candidates(env_override, exe_dir)
+        .into_iter()
+        .map(|(path, source)| {
+            let md = fs::metadata(&path).ok();
+            let exists = md.is_some();
+            let is_file = md.map(|m| m.is_file()).unwrap_or(false);
+            let sel = is_file && selected.is_none();
+            if sel {
+                selected = Some(path.clone());
+            }
+            ZerocopyBinaryCandidate {
+                path,
+                source,
+                exists,
+                is_file,
+                selected: sel,
+            }
+        })
+        .collect();
+    ZerocopyBinarySearch {
+        candidates,
+        selected,
+    }
+}
+
+/// Search using this process's real environment: the
+/// `ZEROCAP_ZEROCOPY_BIN` variable and the running executable's
+/// directory.
+pub fn probe_zerocopy_binary() -> ZerocopyBinarySearch {
+    let env_override = std::env::var_os("ZEROCAP_ZEROCOPY_BIN").map(PathBuf::from);
+    let exe = std::env::current_exe().ok();
+    let exe_dir = exe.as_deref().and_then(|e| e.parent());
+    search_zerocopy_binary(env_override, exe_dir)
+}
+
+/// The `zerocopy_binary` section of the diagnostic report: every
+/// candidate with its probe outcome, the selected binary, and whether
+/// a zero-copy strategy can actually run end to end (a zero-copy plan
+/// was chosen *and* the C binary was found).
+pub fn zerocopy_binary_json(
+    search: &ZerocopyBinarySearch,
+    plan_is_zerocopy: bool,
+) -> serde_json::Value {
+    let found = search.selected.is_some();
+    let can_run = found && plan_is_zerocopy;
+    let reason = if can_run {
+        "zerocopy-capture found and the plan selects a zero-copy strategy"
+    } else if !found {
+        "zerocopy-capture not found in any candidate location (build gpu/ or set ZEROCAP_ZEROCOPY_BIN); zero-copy strategies cannot run"
+    } else {
+        "zerocopy-capture found, but the plan does not select a zero-copy strategy"
+    };
+    serde_json::json!({
+        "binary": "zerocopy-capture",
+        "candidates": search.candidates.iter().map(|c| {
+            serde_json::json!({
+                "path": c.path.display().to_string(),
+                "source": c.source,
+                "exists": c.exists,
+                "is_file": c.is_file,
+                "selected": c.selected,
+            })
+        }).collect::<Vec<_>>(),
+        "selected": search.selected.as_ref().map(|p| p.display().to_string()),
+        "found": found,
+        "plan_is_zerocopy": plan_is_zerocopy,
+        "can_run_zerocopy": can_run,
+        "reason": reason,
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Diagnostic report (structured JSON; `zerocap-probe --diagnose`)
 // ---------------------------------------------------------------------------
 
@@ -809,7 +939,9 @@ pub fn doctor_report(devs: &[Device], verbose: bool) -> String {
 /// (profile -> encode entrypoints) per device, the capture-source
 /// choice and its reason, the chosen plan, its fallback chain, and the
 /// structured rejection reason for every strategy the planner ruled
-/// out on the way to that plan.
+/// out on the way to that plan, plus the `zerocopy-capture` binary
+/// search (every candidate, which one was selected, and whether a
+/// zero-copy strategy can actually run).
 pub fn diagnostic_json(devs: &[Device], verbose: bool) -> serde_json::Value {
     let devices: Vec<serde_json::Value> = devs
         .iter()
@@ -964,12 +1096,14 @@ pub fn diagnostic_json(devs: &[Device], verbose: bool) -> serde_json::Value {
         )
     };
 
+    let plan_is_zerocopy = plan["encoder"].as_str() == Some("zerocopy");
     serde_json::json!({
         "schema_version": 1,
         "tool": "zerocap-probe --diagnose",
         "devices": devices,
         "capture": capture,
         "plan": plan,
+        "zerocopy_binary": zerocopy_binary_json(&probe_zerocopy_binary(), plan_is_zerocopy),
     })
 }
 
@@ -1231,6 +1365,77 @@ mod tests {
         // A failed probe is reported as an error, not as empty caps.
         assert_eq!(v["devices"][1]["va"]["status"], "error");
         assert_eq!(v["devices"][1]["va"]["error"], "open failed");
+    }
+
+    #[test]
+    fn zerocopy_binary_search_selects_first_existing_file() {
+        let dir = std::env::temp_dir().join(format!("zerocap-zc-search-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("bin")).unwrap();
+        fs::create_dir_all(dir.join("gpu")).unwrap();
+        // exe-dir candidate missing, ../gpu candidate present.
+        let gpu_bin = dir.join("gpu/zerocopy-capture");
+        fs::write(&gpu_bin, b"#!/bin/sh\n").unwrap();
+        // A missing env override must not shadow the real binary.
+        let search = search_zerocopy_binary(
+            Some(dir.join("nope/zerocopy-capture")),
+            Some(&dir.join("bin")),
+        );
+        assert_eq!(search.candidates.len(), 5);
+        assert_eq!(search.candidates[0].source, "env:ZEROCAP_ZEROCOPY_BIN");
+        assert!(!search.candidates[0].exists);
+        assert!(!search.candidates[0].selected);
+        assert_eq!(search.candidates[2].source, "exe-dir/../gpu");
+        assert!(search.candidates[2].exists);
+        assert!(search.candidates[2].is_file);
+        assert!(search.candidates[2].selected);
+        // The selected path keeps the constructed `../` form, as the
+        // exec path uses it.
+        assert_eq!(
+            search.selected.as_deref(),
+            Some(dir.join("bin/../gpu/zerocopy-capture").as_path())
+        );
+        // Nothing found anywhere: no selection, verdict says so.
+        let empty = search_zerocopy_binary(None, Some(&dir.join("elsewhere/bin")));
+        assert!(empty.selected.is_none());
+        let v = zerocopy_binary_json(&empty, true);
+        assert_eq!(v["found"], false);
+        assert_eq!(v["can_run_zerocopy"], false);
+        assert!(v["reason"].as_str().unwrap().contains("not found"));
+        // Found + zero-copy plan: runnable.
+        let v = zerocopy_binary_json(&search, true);
+        assert_eq!(v["found"], true);
+        assert_eq!(v["can_run_zerocopy"], true);
+        assert_eq!(
+            v["selected"],
+            dir.join("bin/../gpu/zerocopy-capture")
+                .display()
+                .to_string()
+        );
+        // Found but CPU plan: not runnable as zero-copy.
+        let v = zerocopy_binary_json(&search, false);
+        assert_eq!(v["can_run_zerocopy"], false);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn diagnostic_json_includes_zerocopy_binary_search() {
+        let devs = vec![device("renderD128", Ok(caps(true, ENC)))];
+        let v = diagnostic_json(&devs, false);
+        let zc = &v["zerocopy_binary"];
+        assert_eq!(zc["binary"], "zerocopy-capture");
+        let cands = zc["candidates"].as_array().unwrap();
+        assert!(!cands.is_empty());
+        // The bare-name fallback candidate is always present.
+        assert_eq!(cands[cands.len() - 1]["source"], "path");
+        // found/selected/can_run must be mutually consistent, whatever
+        // this machine happens to have installed.
+        let selected_count = cands.iter().filter(|c| c["selected"] == true).count();
+        assert_eq!(zc["found"], selected_count == 1);
+        assert_eq!(zc["selected"].is_null(), selected_count == 0);
+        // This fixture's plan is zero-copy, so runnability == found.
+        assert_eq!(zc["plan_is_zerocopy"], true);
+        assert_eq!(zc["can_run_zerocopy"], zc["found"]);
     }
 
     #[test]

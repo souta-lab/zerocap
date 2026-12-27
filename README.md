@@ -72,7 +72,9 @@ zerocap --output HEADLESS-1 --fps 30 --encoder auto > stream.h264
 zerocap-probe --format env
 
 # Full diagnostic for bug reports (structured JSON: per-device VA-API
-# encoder candidates, the plan, its fallback chain, and the reason each
+# encoder candidates, the plan, its fallback chain, the zerocopy-capture
+# binary search (every candidate, the selection, and whether zero-copy
+# can actually run), and the reason each
 # ruled-out strategy was rejected):
 zerocap-probe --diagnose
 ```

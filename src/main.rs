@@ -34,7 +34,6 @@ use anyhow::{bail, Context, Result};
 use std::io::Write;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use wayland_client::{
     globals::{registry_queue_init, GlobalListContents},
@@ -624,24 +623,12 @@ fn maybe_exec_zerocopy(requested: &str) {
     if requested == "auto" && plan.strategy.encoder() != "zerocopy" {
         return; // the planner's CPU strategies are this process's job
     }
-    // Locate the C binary: env override, next to this executable, the
-    // gpu/ subdir of the source-tree layout, then PATH.
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(p) = std::env::var("ZEROCAP_ZEROCOPY_BIN") {
-        candidates.push(PathBuf::from(p));
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("zerocopy-capture"));
-            candidates.push(dir.join("../gpu/zerocopy-capture"));
-            candidates.push(dir.join("../../gpu/zerocopy-capture"));
-        }
-    }
-    candidates.push(PathBuf::from("zerocopy-capture"));
-    let bin = candidates
-        .iter()
-        .find(|p| std::fs::metadata(p).map(|m| m.is_file()).unwrap_or(false));
-    let Some(bin) = bin else {
+    // Locate the C binary with the shared search that
+    // `zerocap-probe --diagnose` reports (caps::probe_zerocopy_binary):
+    // env override, next to this executable, the gpu/ subdir of the
+    // source-tree layout, then the bare name.
+    let search = caps::probe_zerocopy_binary();
+    let Some(bin) = search.selected else {
         eprintln!(
             "zerocap: zerocopy requested but no zerocopy-capture binary found (build gpu/ or set ZEROCAP_ZEROCOPY_BIN); falling back to the CPU path"
         );
@@ -649,7 +636,7 @@ fn maybe_exec_zerocopy(requested: &str) {
     };
     // Seed the device roles from the plan when the operator did not set
     // them explicitly.
-    let mut cmd = Command::new(bin);
+    let mut cmd = Command::new(&bin);
     if std::env::var_os("ZEROCAP_ZEROCOPY_CAPTURE_DEVICE").is_none() {
         if let caps::ConvertLoc::Vpp(node) = &plan.convert {
             cmd.env("ZEROCAP_ZEROCOPY_CAPTURE_DEVICE", node);

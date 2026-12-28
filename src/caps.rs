@@ -1107,6 +1107,128 @@ pub fn diagnostic_json(devs: &[Device], verbose: bool) -> serde_json::Value {
     })
 }
 
+/// The capability probe as one machine-readable JSON value
+/// (`zerocap --probe --json`, `zerocap-probe --json`).
+///
+/// This is the lightweight probe surface, deliberately smaller than
+/// [`diagnostic_json`]: every device's VA-API state in summary form
+/// (vendor, version, VPP, and the H.264 encoder plan inputs — which
+/// profiles expose slice-encode entrypoints, and which entrypoint a
+/// ConstrainedBaseline encode would use), the capture-source choice
+/// and its reason, and the chosen encoder plan (strategy, convert and
+/// encode locations, fallback slugs, planner notes). Scripts that
+/// only need "what would zerocap do on this machine" should consume
+/// this instead of parsing the human doctor report.
+pub fn probe_json(devs: &[Device]) -> serde_json::Value {
+    let devices: Vec<serde_json::Value> = devs
+        .iter()
+        .map(|d| {
+            let vaapi = match &d.va {
+                Ok(caps) => serde_json::json!({
+                    "status": "ok",
+                    "error": null,
+                    "vendor_string": caps.vendor_string,
+                    "version": [caps.version.0, caps.version.1],
+                    "vpp": caps.vpp,
+                    "h264_encode": caps.has_h264_encode(),
+                    "h264_encode_profiles": caps
+                        .h264_encode
+                        .iter()
+                        .map(|(p, eps)| {
+                            serde_json::json!({
+                                "profile": profile_name(*p),
+                                "profile_id": p,
+                                "entrypoints": eps
+                                    .iter()
+                                    .map(|e| entrypoint_name(*e))
+                                    .collect::<Vec<_>>(),
+                            })
+                        })
+                        .collect::<Vec<_>>(),
+                    "baseline_entrypoint": caps
+                        .baseline_entrypoint()
+                        .map(entrypoint_name),
+                }),
+                Err(e) => serde_json::json!({
+                    "status": "error",
+                    "error": e,
+                    "vendor_string": null,
+                    "version": null,
+                    "vpp": false,
+                    "h264_encode": false,
+                    "h264_encode_profiles": [],
+                    "baseline_entrypoint": null,
+                }),
+            };
+            serde_json::json!({
+                "name": d.name,
+                "node": d.node.display().to_string(),
+                "pci_vendor": format!("{:#06x}", d.pci_vendor),
+                "pci_vendor_name": d.vendor_name,
+                "pci_device": format!("{:#06x}", d.pci_device),
+                "kernel_driver": d.kernel_driver,
+                "card": d.card,
+                "boot_vga": d.boot_vga,
+                "vaapi": vaapi,
+            })
+        })
+        .collect();
+
+    let plan = if devs.is_empty() {
+        serde_json::json!({
+            "strategy": Strategy::CpuX264.name(),
+            "strategy_slug": Strategy::CpuX264.slug(),
+            "capture_device": null,
+            "capture_reason": "no render nodes found under /sys/class/drm",
+            "convert": "cpu",
+            "convert_device": null,
+            "encoder": Strategy::CpuX264.encoder(),
+            "encode": { "kind": "x264" },
+            "encode_device": null,
+            "fallback": [],
+            "notes": [],
+        })
+    } else {
+        let (cap_idx, why) = pick_capture_device(devs);
+        let p = plan(devs, cap_idx);
+        let (convert, convert_device) = match &p.convert {
+            ConvertLoc::Vpp(node) => ("vpp", Some(node.display().to_string())),
+            ConvertLoc::Cpu => ("cpu", None),
+        };
+        let (encode, encode_device) = match &p.encode {
+            EncodeLoc::Vaapi { node, entrypoint } => (
+                serde_json::json!({
+                    "kind": "vaapi",
+                    "device": node.display().to_string(),
+                    "entrypoint": entrypoint,
+                }),
+                Some(node.display().to_string()),
+            ),
+            EncodeLoc::X264 => (serde_json::json!({ "kind": "x264" }), None),
+        };
+        serde_json::json!({
+            "strategy": p.strategy.name(),
+            "strategy_slug": p.strategy.slug(),
+            "capture_device": p.capture_node.display().to_string(),
+            "capture_reason": why,
+            "convert": convert,
+            "convert_device": convert_device,
+            "encoder": p.strategy.encoder(),
+            "encode": encode,
+            "encode_device": encode_device,
+            "fallback": p.fallback.iter().map(|s| s.slug()).collect::<Vec<_>>(),
+            "notes": p.notes,
+        })
+    };
+
+    serde_json::json!({
+        "schema_version": 1,
+        "tool": "zerocap-probe",
+        "devices": devices,
+        "plan": plan,
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Unit tests (pure logic only: names, planner, capture-source choice)
 // ---------------------------------------------------------------------------
@@ -1445,5 +1567,50 @@ mod tests {
         assert!(v["capture"].is_null());
         assert_eq!(v["plan"]["strategy_slug"], "cpu-x264");
         assert_eq!(v["plan"]["rejected"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn probe_json_no_devices() {
+        let v = probe_json(&[]);
+        assert_eq!(v["schema_version"], 1);
+        assert!(v["devices"].as_array().unwrap().is_empty());
+        assert_eq!(v["plan"]["strategy_slug"], "cpu-x264");
+        assert_eq!(v["plan"]["encoder"], "x264");
+        assert!(v["plan"]["capture_device"].is_null());
+        assert_eq!(v["plan"]["encode"]["kind"], "x264");
+    }
+
+    #[test]
+    fn probe_json_exposes_vaapi_and_encoder_plan() {
+        let devs = vec![device("renderD128", Ok(caps(true, ENC)))];
+        let v = probe_json(&devs);
+        assert_eq!(v["schema_version"], 1);
+        let d = &v["devices"][0];
+        assert_eq!(d["name"], "renderD128");
+        assert_eq!(d["vaapi"]["status"], "ok");
+        assert_eq!(d["vaapi"]["vpp"], true);
+        assert_eq!(d["vaapi"]["h264_encode"], true);
+        assert_eq!(
+            d["vaapi"]["h264_encode_profiles"][0]["profile"],
+            "H264ConstrainedBaseline"
+        );
+        assert!(d["vaapi"]["baseline_entrypoint"].is_string());
+        let p = &v["plan"];
+        assert_eq!(p["strategy_slug"], "zerocopy-single-device");
+        assert_eq!(p["encoder"], "zerocopy");
+        assert_eq!(p["encode"]["kind"], "vaapi");
+        assert_eq!(p["encode_device"], "/dev/dri/renderD128");
+        assert!(p["capture_reason"].is_string());
+    }
+
+    #[test]
+    fn probe_json_reports_vaapi_error_per_device() {
+        let devs = vec![device("renderD128", Err("vaInitialize failed".into()))];
+        let v = probe_json(&devs);
+        let d = &v["devices"][0];
+        assert_eq!(d["vaapi"]["status"], "error");
+        assert_eq!(d["vaapi"]["error"], "vaInitialize failed");
+        assert_eq!(d["vaapi"]["h264_encode"], false);
+        assert_eq!(v["plan"]["strategy_slug"], "cpu-x264");
     }
 }

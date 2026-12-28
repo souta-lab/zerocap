@@ -71,6 +71,13 @@ zerocap --output HEADLESS-1 --fps 30 --encoder auto > stream.h264
 # Machine-readable plan for scripts:
 zerocap-probe --format env
 
+# Machine-readable capability probe (JSON: per-device VA-API summary —
+# vendor, version, VPP, H.264 encode profiles/entrypoints — plus the
+# chosen encoder plan with its fallback chain):
+zerocap-probe --json
+zerocap --probe --json   # same probe JSON via the main binary
+zerocap-probe --format json   # plan section only, as one JSON object
+
 # Full diagnostic for bug reports (structured JSON: per-device VA-API
 # encoder candidates, the plan, its fallback chain, the zerocopy-capture
 # binary search (every candidate, the selection, and whether zero-copy

@@ -14,7 +14,7 @@
 //!
 //! CLI:
 //!   zerocap [--output NAME] [--fps N]
-//!                   [--encoder auto|x264|vaapi|zerocopy] [--probe]
+//!                   [--encoder auto|x264|vaapi|zerocopy] [--probe [--json]]
 //!   zerocap diagnose [--json] [--verbose|-v]
 //!
 //! Environment (how a host application drives it):
@@ -571,7 +571,7 @@ struct Cli {
 
 fn print_usage() {
     println!(
-        "usage: zerocap [--output NAME] [--fps N]\n                       [--encoder auto|x264|vaapi|zerocopy] [--probe]\n       zerocap diagnose [--json] [--verbose|-v]\nRaw H.264 (Annex-B) is written to stdout; logs go to stderr.\n--probe prints the capability report and chosen plan, then exits.\ndiagnose prints the capability diagnostic report (--json for machine-readable JSON)."
+        "usage: zerocap [--output NAME] [--fps N]\n                       [--encoder auto|x264|vaapi|zerocopy] [--probe [--json]]\n       zerocap diagnose [--json] [--verbose|-v]\nRaw H.264 (Annex-B) is written to stdout; logs go to stderr.\n--probe prints the capability report and chosen plan, then exits (--json for the machine-readable probe: per-device VA-API summary plus the encoder plan as JSON).\ndiagnose prints the capability diagnostic report (--json for machine-readable JSON)."
     );
 }
 
@@ -628,6 +628,15 @@ where
 
 fn parse_cli() -> Cli {
     parse_cli_from(std::env::args().skip(1))
+}
+
+fn format_probe_output(devs: &[zerocap::caps::Device], json: bool, verbose: bool) -> String {
+    if json {
+        let value = zerocap::caps::probe_json(devs);
+        format!("{}\n", serde_json::to_string_pretty(&value).unwrap())
+    } else {
+        zerocap::caps::doctor_report(devs, verbose)
+    }
 }
 
 fn format_diagnose_output(devs: &[zerocap::caps::Device], json: bool, verbose: bool) -> String {
@@ -703,7 +712,7 @@ fn main() -> Result<()> {
     }
     if cli.probe {
         let devs = zerocap::caps::enumerate_devices();
-        print!("{}", zerocap::caps::doctor_report(&devs, true));
+        print!("{}", format_probe_output(&devs, cli.json, true));
         return Ok(());
     }
     // CLI options take precedence over the environment.
@@ -951,5 +960,33 @@ mod tests {
         assert!(parsed["devices"].is_array());
         assert!(parsed["plan"]["rejected"].is_array());
         assert!(parsed["zerocopy_binary"].is_object());
+    }
+
+    #[test]
+    fn parse_cli_probe_json() {
+        let probe_json = parse_cli_from(["--probe", "--json"]);
+        assert!(probe_json.probe);
+        assert!(probe_json.json);
+        assert!(!probe_json.diagnose);
+
+        let json_first = parse_cli_from(["--json", "--probe"]);
+        assert!(json_first.probe);
+        assert!(json_first.json);
+    }
+
+    #[test]
+    fn format_probe_output_keeps_text_and_emits_valid_json() {
+        let text = format_probe_output(&[], false, true);
+        assert_eq!(text, zerocap::caps::doctor_report(&[], true));
+        assert!(serde_json::from_str::<serde_json::Value>(&text).is_err());
+
+        let raw_json = format_probe_output(&[], true, true);
+        let parsed: serde_json::Value =
+            serde_json::from_str(&raw_json).expect("probe --json must emit valid JSON");
+        assert_eq!(parsed["schema_version"], 1);
+        assert!(parsed["devices"].is_array());
+        assert_eq!(parsed["plan"]["strategy_slug"], "cpu-x264");
+        assert_eq!(parsed["plan"]["encoder"], "x264");
+        assert_eq!(parsed["plan"]["encode"]["kind"], "x264");
     }
 }

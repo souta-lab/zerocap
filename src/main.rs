@@ -15,6 +15,7 @@
 //! CLI:
 //!   zerocap [--output NAME] [--fps N]
 //!                   [--encoder auto|x264|vaapi|zerocopy] [--probe]
+//!   zerocap diagnose [--json] [--verbose|-v]
 //!
 //! Environment (how a host application drives it):
 //!   ZEROCAP_OUTPUT / ZEROCAP_FPS / ZEROCAP_ENCODER
@@ -556,24 +557,46 @@ fn encoder_command(width: u32, height: u32) -> (Command, &'static str) {
 // CLI (DESIGN.md §3) + zero-copy handoff
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Cli {
     output: Option<String>,
     fps: Option<String>,
     encoder: Option<String>,
     probe: bool,
+    diagnose: bool,
+    json: bool,
+    verbose: bool,
+    help: bool,
 }
 
-fn parse_cli() -> Cli {
-    let mut cli = Cli {
-        output: None,
-        fps: None,
-        encoder: None,
-        probe: false,
-    };
-    let args: Vec<String> = std::env::args().skip(1).collect();
+fn print_usage() {
+    println!(
+        "usage: zerocap [--output NAME] [--fps N]\n                       [--encoder auto|x264|vaapi|zerocopy] [--probe]\n       zerocap diagnose [--json] [--verbose|-v]\nRaw H.264 (Annex-B) is written to stdout; logs go to stderr.\n--probe prints the capability report and chosen plan, then exits.\ndiagnose prints the capability diagnostic report (--json for machine-readable JSON)."
+    );
+}
+
+fn parse_cli_from<I, S>(args: I) -> Cli
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let args: Vec<String> = args.into_iter().map(|s| s.as_ref().to_string()).collect();
+    let mut cli = Cli::default();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "diagnose" | "--diagnose" => {
+                cli.diagnose = true;
+                i += 1;
+            }
+            "--json" => {
+                cli.json = true;
+                i += 1;
+            }
+            "--verbose" | "-v" => {
+                cli.verbose = true;
+                i += 1;
+            }
             "--probe" => {
                 cli.probe = true;
                 i += 1;
@@ -591,10 +614,8 @@ fn parse_cli() -> Cli {
                 i += 2;
             }
             "-h" | "--help" => {
-                println!(
-                    "usage: zerocap [--output NAME] [--fps N]\n                       [--encoder auto|x264|vaapi|zerocopy] [--probe]\nRaw H.264 (Annex-B) is written to stdout; logs go to stderr.\n--probe prints the capability report and chosen plan, then exits."
-                );
-                std::process::exit(0);
+                cli.help = true;
+                i += 1;
             }
             other => {
                 eprintln!("zerocap: ignoring unknown argument {other}");
@@ -603,6 +624,19 @@ fn parse_cli() -> Cli {
         }
     }
     cli
+}
+
+fn parse_cli() -> Cli {
+    parse_cli_from(std::env::args().skip(1))
+}
+
+fn format_diagnose_output(devs: &[zerocap::caps::Device], json: bool, verbose: bool) -> String {
+    if json {
+        let value = zerocap::caps::diagnostic_json(devs, verbose);
+        format!("{}\n", serde_json::to_string_pretty(&value).unwrap())
+    } else {
+        zerocap::caps::doctor_report(devs, verbose)
+    }
 }
 
 /// When the requested strategy needs the zero-copy C pipeline, exec it —
@@ -658,6 +692,15 @@ fn maybe_exec_zerocopy(requested: &str) {
 
 fn main() -> Result<()> {
     let cli = parse_cli();
+    if cli.help {
+        print_usage();
+        return Ok(());
+    }
+    if cli.diagnose {
+        let devs = zerocap::caps::enumerate_devices();
+        print!("{}", format_diagnose_output(&devs, cli.json, cli.verbose));
+        return Ok(());
+    }
     if cli.probe {
         let devs = zerocap::caps::enumerate_devices();
         print!("{}", zerocap::caps::doctor_report(&devs, true));
@@ -850,4 +893,63 @@ fn main() -> Result<()> {
     drop(sink);
     let _ = encoder.wait();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_cli_diagnose_default_and_json() {
+        let plain = parse_cli_from(["diagnose"]);
+        assert!(plain.diagnose);
+        assert!(!plain.json);
+        assert!(!plain.verbose);
+
+        let json = parse_cli_from(["diagnose", "--json"]);
+        assert!(json.diagnose);
+        assert!(json.json);
+        assert!(!json.verbose);
+
+        let verbose_json = parse_cli_from(["diagnose", "--json", "--verbose"]);
+        assert!(verbose_json.diagnose);
+        assert!(verbose_json.json);
+        assert!(verbose_json.verbose);
+
+        let flag_form = parse_cli_from(["--diagnose", "-v", "--json"]);
+        assert!(flag_form.diagnose);
+        assert!(flag_form.json);
+        assert!(flag_form.verbose);
+    }
+
+    #[test]
+    fn parse_cli_preserves_existing_flags() {
+        let probe = parse_cli_from(["--probe"]);
+        assert!(probe.probe);
+        assert!(!probe.diagnose);
+        assert!(!probe.json);
+
+        let cap = parse_cli_from(["--output", "HEADLESS-1", "--fps", "30", "--encoder", "auto"]);
+        assert_eq!(cap.output.as_deref(), Some("HEADLESS-1"));
+        assert_eq!(cap.fps.as_deref(), Some("30"));
+        assert_eq!(cap.encoder.as_deref(), Some("auto"));
+        assert!(!cap.probe);
+        assert!(!cap.diagnose);
+    }
+
+    #[test]
+    fn format_diagnose_output_keeps_text_and_emits_valid_json() {
+        let text = format_diagnose_output(&[], false, false);
+        assert_eq!(text, zerocap::caps::doctor_report(&[], false));
+        assert!(serde_json::from_str::<serde_json::Value>(&text).is_err());
+
+        let raw_json = format_diagnose_output(&[], true, false);
+        let parsed: serde_json::Value =
+            serde_json::from_str(&raw_json).expect("diagnose --json must emit valid JSON");
+        assert_eq!(parsed["schema_version"], 1);
+        assert_eq!(parsed["plan"]["strategy_slug"], "cpu-x264");
+        assert!(parsed["devices"].is_array());
+        assert!(parsed["plan"]["rejected"].is_array());
+        assert!(parsed["zerocopy_binary"].is_object());
+    }
 }

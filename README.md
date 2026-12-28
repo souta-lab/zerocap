@@ -77,6 +77,8 @@ zerocap-probe --format env
 # can actually run), and the reason each
 # ruled-out strategy was rejected):
 zerocap-probe --diagnose
+zerocap diagnose --json   # same structured JSON via the main binary
+zerocap diagnose          # human-readable diagnostic report
 ```
 
 `--encoder` accepts `auto` (default), `x264`, `vaapi`, `zerocopy`. With

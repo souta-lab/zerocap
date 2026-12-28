@@ -79,8 +79,8 @@ fn probe_binary_format_json_still_emits_the_plan() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8(out.stdout).expect("utf8 stdout");
-    let v: serde_json::Value = serde_json::from_str(&stdout)
-        .expect("zerocap-probe --format json must emit valid JSON");
+    let v: serde_json::Value =
+        serde_json::from_str(&stdout).expect("zerocap-probe --format json must emit valid JSON");
     assert!(v["strategy_slug"].is_string());
     assert!(v["encoder"].is_string());
     assert!(v["fallback"].is_array());

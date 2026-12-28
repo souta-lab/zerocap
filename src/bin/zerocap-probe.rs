@@ -11,6 +11,9 @@
 //!   zerocap-probe [--verbose]              human-readable doctor report
 //!   zerocap-probe --format env             ZEROCAP_PLAN_* assignments (shell)
 //!   zerocap-probe --format json            the plan as one JSON object
+//!   zerocap-probe --json                   machine-readable probe: per-device
+//!                                          VA-API summary plus the plan as
+//!                                          one JSON object (caps::probe_json)
 //!   zerocap-probe --diagnose [--verbose]   full diagnostic as structured
 //!                                          JSON: per-device VA-API encoder
 //!                                          candidates, the plan, its
@@ -49,43 +52,9 @@ fn print_env(devs: &[caps::Device]) {
 }
 
 fn print_json(devs: &[caps::Device]) {
-    let value = if devs.is_empty() {
-        serde_json::json!({
-            "strategy": Strategy::CpuX264.name(),
-            "strategy_slug": Strategy::CpuX264.slug(),
-            "capture_device": null,
-            "capture_reason": "no render nodes found under /sys/class/drm",
-            "convert": "cpu",
-            "convert_device": null,
-            "encoder": "x264",
-            "encode_device": null,
-            "fallback": [],
-            "notes": [],
-        })
-    } else {
-        let (cap_idx, why) = caps::pick_capture_device(devs);
-        let p = caps::plan(devs, cap_idx);
-        let (convert, convert_device) = match &p.convert {
-            ConvertLoc::Vpp(node) => ("vpp", Some(node.display().to_string())),
-            ConvertLoc::Cpu => ("cpu", None),
-        };
-        let encode_device = match &p.encode {
-            EncodeLoc::Vaapi { node, .. } => Some(node.display().to_string()),
-            EncodeLoc::X264 => None,
-        };
-        serde_json::json!({
-            "strategy": p.strategy.name(),
-            "strategy_slug": p.strategy.slug(),
-            "capture_device": p.capture_node.display().to_string(),
-            "capture_reason": why,
-            "convert": convert,
-            "convert_device": convert_device,
-            "encoder": p.strategy.encoder(),
-            "encode_device": encode_device,
-            "fallback": p.fallback.iter().map(|s| s.slug()).collect::<Vec<_>>(),
-            "notes": p.notes,
-        })
-    };
+    // The plan section of the shared probe JSON, so `--format json`
+    // and `--probe --json` can never drift apart.
+    let value = caps::probe_json(devs)["plan"].clone();
     println!("{}", serde_json::to_string_pretty(&value).unwrap());
 }
 
@@ -95,6 +64,12 @@ fn main() {
     if args.iter().any(|a| a == "--diagnose") {
         let devs = caps::enumerate_devices();
         let value = caps::diagnostic_json(&devs, verbose);
+        println!("{}", serde_json::to_string_pretty(&value).unwrap());
+        return;
+    }
+    if args.iter().any(|a| a == "--json") {
+        let devs = caps::enumerate_devices();
+        let value = caps::probe_json(&devs);
         println!("{}", serde_json::to_string_pretty(&value).unwrap());
         return;
     }
